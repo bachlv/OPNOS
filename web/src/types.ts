@@ -25,6 +25,8 @@ export interface SystemSnapshot {
   mem_inactive_bytes: number;
   mem_free_bytes: number;
   uptime_secs: number;
+  wan_ipv4?: string;
+  wan_ipv6_prefix?: string;
 }
 
 export interface InterfaceRate {

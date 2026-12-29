@@ -72,6 +72,8 @@ impl MockCollector {
             mem_inactive_bytes: mem_inactive,
             mem_free_bytes: mem_free,
             uptime_secs: (now_unix_secs() - self.boot_time_unix).max(0) as u64,
+            wan_ipv4: Some("203.0.113.42".to_string()),
+            wan_ipv6_prefix: Some("2001:db8:100:10::/64".to_string()),
         };
 
         let mut rates = Vec::with_capacity(ifaces.len());
@@ -139,6 +141,15 @@ impl MockCollector {
                 target: None,
                 rtt_ms: round2(49.5 + 4.2 * (t * 0.15).sin().abs()),
                 stddev_ms: round2(0.71 + 0.4 * (t * 0.3).cos().abs()),
+                loss_pct: 0.0,
+                status: GatewayHealth::Up,
+            },
+            GatewayStatus {
+                name: "ProtonSG_v6".to_string(),
+                source: GatewaySource::Dpinger,
+                target: None,
+                rtt_ms: round2(51.8 + 3.8 * (t * 0.14).cos().abs()),
+                stddev_ms: round2(0.84 + 0.3 * (t * 0.25).sin().abs()),
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },

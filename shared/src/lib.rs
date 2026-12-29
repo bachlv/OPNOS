@@ -52,6 +52,10 @@ pub struct SystemSnapshot {
     pub mem_inactive_bytes: u64,
     pub mem_free_bytes: u64,
     pub uptime_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_ipv6_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

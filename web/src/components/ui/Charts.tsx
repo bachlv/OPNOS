@@ -1,5 +1,5 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { formatBps, formatBpsCompact, formatTimeShort } from "../../format";
+import { formatBps, formatTimeShort } from "../../format";
 
 export interface ThroughputPoint {
   ts: number;
@@ -7,15 +7,25 @@ export interface ThroughputPoint {
   tx: number;
 }
 
+interface DualBarSlot {
+  x: number;
+  down: number;
+  up: number;
+  ts: number;
+  measured: boolean;
+}
+
 /**
- * Interactive Dual-Area SVG Throughput Chart
- * Upload: Blue (--rate-up) | Download: Green (--rate-down)
- * Zero external charting dependencies; pixel-sharp SVG with crosshair & glass tooltip.
+ * Exact Mirrored Vertical Bar Throughput Histogram — Ported from HomeLab OS DualAreaChart (MIT).
+ * Dense 2px vertical bars (3px pitch):
+ *   - Upload (TX): BLUE (--rate-up) growing UPWARD from center baseline
+ *   - Download (RX): GREEN (--rate-down) growing DOWNWARD from center baseline
+ * Sqrt scaling keeps low background activity legible alongside gigabit bursts.
  */
-export function ThroughputChart({
+export function DualBarChart({
   data,
-  height = 220,
-  includeSeconds = true,
+  height = 244,
+  includeSeconds = false,
   emptyText = "Waiting for live telemetry…",
 }: {
   data: ThroughputPoint[];
@@ -24,8 +34,7 @@ export function ThroughputChart({
   emptyText?: string;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
-  const uid = useId().replace(/:/g, "");
-  const [width, setWidth] = useState(640);
+  const [measuredW, setMeasuredW] = useState(760);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useLayoutEffect(() => {
@@ -33,7 +42,7 @@ export function ThroughputChart({
     if (!el) return;
     const sync = () => {
       const w = Math.round(el.getBoundingClientRect().width);
-      if (w > 60) setWidth(w);
+      if (w > 48) setMeasuredW(w);
     };
     sync();
     const ro = new ResizeObserver(sync);
@@ -41,295 +50,281 @@ export function ThroughputChart({
     return () => ro.disconnect();
   }, []);
 
-  const padLeft = 56;
-  const padRight = 10;
-  const padTop = 10;
-  const padBottom = 24;
-  const plotW = Math.max(40, width - padLeft - padRight);
-  const plotH = Math.max(48, height - padTop - padBottom);
+  const svgH = Math.max(72, height - 22);
 
-  const computed = useMemo(() => {
-    if (data.length === 0) {
+  const { pitch, barW, slotCount, bars, midY, downPath, upPath, xLabels } = useMemo(() => {
+    const seriesLen = data.length;
+    const pitchPx = 3;
+    const widthPx = 2;
+    const slots = Math.max(24, Math.floor((measuredW + 1) / pitchPx));
+
+    let maxDown = 0;
+    let maxUp = 0;
+    for (let i = 0; i < seriesLen; i++) {
+      const rx = Number.isFinite(data[i].rx) && data[i].rx >= 0 ? data[i].rx : 0;
+      const tx = Number.isFinite(data[i].tx) && data[i].tx >= 0 ? data[i].tx : 0;
+      if (rx > maxDown) maxDown = rx;
+      if (tx > maxUp) maxUp = tx;
+    }
+    const maxAll = Math.max(10_000, maxDown, maxUp);
+
+    const built: DualBarSlot[] = Array.from({ length: slots }, (_, i) => {
+      if (seriesLen === 0) {
+        return { x: i * pitchPx + 1, down: -1, up: -1, ts: 0, measured: false };
+      }
+      if (seriesLen < slots) {
+        // Right-align live samples as they fill in
+        const idx = i - (slots - seriesLen);
+        if (idx < 0 || idx >= seriesLen) {
+          return { x: i * pitchPx + 1, down: -1, up: -1, ts: 0, measured: false };
+        }
+        return {
+          x: i * pitchPx + 1,
+          down: Math.max(0, data[idx].rx),
+          up: Math.max(0, data[idx].tx),
+          ts: data[idx].ts,
+          measured: true,
+        };
+      }
+      const start = Math.floor((i * seriesLen) / slots);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * seriesLen) / slots));
+      let bestDown = 0;
+      let bestUp = 0;
+      let lastTs = data[Math.min(seriesLen - 1, end - 1)].ts;
+      for (let k = start; k < Math.min(seriesLen, end); k++) {
+        if (data[k].rx > bestDown) bestDown = data[k].rx;
+        if (data[k].tx > bestUp) bestUp = data[k].tx;
+        lastTs = data[k].ts;
+      }
       return {
-        yMax: 1_000_000,
-        yTicks: [0, 500_000, 1_000_000],
-        xTicks: [] as Array<{ x: number; label: string }>,
-        rxLine: "",
-        rxArea: "",
-        txLine: "",
-        txArea: "",
-        coords: [] as Array<{ x: number; yRx: number; yTx: number; pt: ThroughputPoint }>,
+        x: i * pitchPx + 1,
+        down: bestDown,
+        up: bestUp,
+        ts: lastTs,
+        measured: true,
       };
-    }
+    });
 
-    let rawMax = 0;
-    for (const d of data) {
-      if (d.rx > rawMax) rawMax = d.rx;
-      if (d.tx > rawMax) rawMax = d.tx;
-    }
+    const center = Math.round(svgH / 2);
+    const halfH = Math.max(12, center - 8);
+    const barH = (val: number) =>
+      val <= 0 ? 0 : Math.max(2, Math.sqrt(Math.min(1, val / maxAll)) * halfH);
 
-    // Nice headroom scaling
-    const yMax = rawMax <= 0 ? 100_000 : niceScaleMax(rawMax * 1.12);
-    const yTicks = [0, yMax * 0.33, yMax * 0.67, yMax];
+    const dPath = built
+      .map((b) => {
+        if (!b.measured) return "";
+        const h = barH(b.down);
+        return h > 0 ? `M${b.x} ${center + 2}v${h.toFixed(1)}` : "";
+      })
+      .join("");
 
-    const n = data.length;
-    const xFor = (i: number) =>
-      n <= 1 ? padLeft + plotW : padLeft + (i / (n - 1)) * plotW;
-    const yFor = (val: number) =>
-      padTop + plotH - Math.max(0, Math.min(1, val / yMax)) * plotH;
+    const uPath = built
+      .map((b) => {
+        if (!b.measured) return "";
+        const h = barH(b.up);
+        return h > 0 ? `M${b.x} ${center - 2}v${(-h).toFixed(1)}` : "";
+      })
+      .join("");
 
-    const coords = data.map((pt, i) => ({
-      x: xFor(i),
-      yRx: yFor(pt.rx),
-      yTx: yFor(pt.tx),
-      pt,
-    }));
-
-    const buildLine = (pts: Array<{ x: number; y: number }>) => {
-      if (pts.length === 0) return "";
-      if (pts.length === 1) return `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-      let d = `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-      for (let i = 1; i < pts.length; i++) {
-        d += `L${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
-      }
-      return d;
-    };
-
-    const rxPts = coords.map((c) => ({ x: c.x, y: c.yRx }));
-    const txPts = coords.map((c) => ({ x: c.x, y: c.yTx }));
-    const rxLine = buildLine(rxPts);
-    const txLine = buildLine(txPts);
-
-    const baseY = (padTop + plotH).toFixed(1);
-    const rxArea =
-      rxPts.length >= 2
-        ? `${rxLine}L${rxPts[rxPts.length - 1].x.toFixed(1)} ${baseY}L${rxPts[0].x.toFixed(1)} ${baseY}Z`
-        : "";
-    const txArea =
-      txPts.length >= 2
-        ? `${txLine}L${txPts[txPts.length - 1].x.toFixed(1)} ${baseY}L${txPts[0].x.toFixed(1)} ${baseY}Z`
-        : "";
-
-    // X-axis ticks (up to 5 evenly spaced labels)
-    const tickCount = width < 420 ? 3 : width < 720 ? 4 : 5;
-    const xTicks: Array<{ x: number; label: string }> = [];
-    if (n >= 2) {
+    // 5 evenly spaced X labels (like homelab-os: 00:48  00:51  00:55  00:58  Now)
+    const labels: string[] = [];
+    if (seriesLen >= 2) {
+      const tickCount = measuredW < 420 ? 3 : 5;
       for (let k = 0; k < tickCount; k++) {
-        const idx = Math.round((k / (tickCount - 1)) * (n - 1));
-        xTicks.push({
-          x: coords[idx].x,
-          label: formatTimeShort(coords[idx].pt.ts, includeSeconds),
-        });
+        if (k === tickCount - 1) {
+          labels.push("Now");
+        } else {
+          const idx = Math.round((k / (tickCount - 1)) * (seriesLen - 1));
+          labels.push(formatTimeShort(data[idx].ts, includeSeconds));
+        }
       }
-    } else if (n === 1) {
-      xTicks.push({
-        x: coords[0].x,
-        label: formatTimeShort(coords[0].pt.ts, includeSeconds),
-      });
+    } else if (seriesLen === 1) {
+      labels.push(formatTimeShort(data[0].ts, includeSeconds), "Now");
     }
 
-    return { yMax, yTicks, xTicks, rxLine, rxArea, txLine, txArea, coords };
-  }, [data, plotW, plotH, width, includeSeconds]);
+    return {
+      pitch: pitchPx,
+      barW: widthPx,
+      slotCount: slots,
+      bars: built,
+      midY: center,
+      downPath: dPath,
+      upPath: uPath,
+      xLabels: labels,
+    };
+  }, [data, measuredW, svgH, includeSeconds]);
+
+  const activeBar = hoverIdx !== null && bars[hoverIdx]?.measured ? bars[hoverIdx] : null;
 
   const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (computed.coords.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = e.clientX - rect.left - padLeft;
-    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, plotW)));
-    const idx = Math.round(ratio * (computed.coords.length - 1));
-    setHoverIdx(idx);
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    setHoverIdx(Math.max(0, Math.min(slotCount - 1, Math.floor((ratio * measuredW) / pitch))));
   };
 
-  const active =
-    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < computed.coords.length
-      ? computed.coords[hoverIdx]
-      : null;
-
   return (
-    <div ref={wrapRef} className="relative w-full select-none" style={{ height }}>
-      {data.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
-          {emptyText}
-        </div>
-      ) : (
-        <>
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            width={width}
-            height={height}
-            className="block w-full cursor-crosshair touch-pan-y"
-            onPointerMove={handlePointer}
-            onPointerDown={handlePointer}
-            onPointerLeave={() => setHoverIdx(null)}
-            onPointerCancel={() => setHoverIdx(null)}
-          >
-            <defs>
-              <linearGradient id={`rx-grad-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--rate-down)" stopOpacity="0.24" />
-                <stop offset="100%" stopColor="var(--rate-down)" stopOpacity="0.01" />
-              </linearGradient>
-              <linearGradient id={`tx-grad-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--rate-up)" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="var(--rate-up)" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-
-            {/* Horizontal grid lines & Y labels */}
-            {computed.yTicks.map((tickVal, idx) => {
-              const y = padTop + plotH - (tickVal / computed.yMax) * plotH;
-              return (
-                <g key={idx}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    stroke={idx === 0 ? "var(--u5-border)" : "var(--u5-hairline)"}
-                    strokeDasharray={idx === 0 ? undefined : "3 4"}
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={padLeft - 8}
-                    y={y + 3.5}
-                    textAnchor="end"
-                    fill="var(--u5-ink-3)"
-                    fontSize="11"
-                    className="u5-mono"
-                  >
-                    {idx === 0 ? "0" : formatBpsCompact(tickVal)}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Area fills */}
-            {computed.rxArea && <path d={computed.rxArea} fill={`url(#rx-grad-${uid})`} />}
-            {computed.txArea && <path d={computed.txArea} fill={`url(#tx-grad-${uid})`} />}
-
-            {/* Lines */}
-            {computed.rxLine && (
-              <path
-                d={computed.rxLine}
-                fill="none"
-                stroke="var(--rate-down)"
-                strokeWidth="1.85"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            )}
-            {computed.txLine && (
-              <path
-                d={computed.txLine}
-                fill="none"
-                stroke="var(--rate-up)"
-                strokeWidth="1.85"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            )}
-
-            {/* X-axis labels */}
-            {computed.xTicks.map((t, idx) => (
-              <text
-                key={idx}
-                x={t.x}
-                y={height - 5}
-                textAnchor={
-                  idx === 0
-                    ? "start"
-                    : idx === computed.xTicks.length - 1
-                      ? "end"
-                      : "middle"
-                }
-                fill="var(--u5-ink-3)"
-                fontSize="11"
-                className="u5-mono"
-              >
-                {t.label}
-              </text>
-            ))}
-
-            {/* Hover crosshair & dots */}
-            {active && (
-              <g>
-                <line
-                  x1={active.x}
-                  y1={padTop}
-                  x2={active.x}
-                  y2={padTop + plotH}
-                  stroke="var(--u5-ink-3)"
-                  strokeWidth="1"
-                  strokeDasharray="2 3"
-                />
-                <circle
-                  cx={active.x}
-                  cy={active.yRx}
-                  r="3.5"
-                  fill="var(--rate-down)"
-                  stroke="var(--u5-surface)"
-                  strokeWidth="1.5"
-                />
-                <circle
-                  cx={active.x}
-                  cy={active.yTx}
-                  r="3.5"
-                  fill="var(--rate-up)"
-                  stroke="var(--u5-surface)"
-                  strokeWidth="1.5"
-                />
-              </g>
-            )}
-          </svg>
-
-          {active && (
-            <div
-              className="u5-mono pointer-events-none absolute top-2 z-10 flex items-center gap-3 rounded-[var(--u5-r-sm)] border border-[var(--u5-border)] bg-[var(--u5-surface)]/95 px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur-sm"
-              style={{
-                left: active.x > width * 0.58 ? padLeft + 6 : undefined,
-                right: active.x <= width * 0.58 ? padRight + 6 : undefined,
-              }}
-            >
-              <span className="text-[var(--u5-ink-3)]">
-                {formatTimeShort(active.pt.ts, includeSeconds)}
-              </span>
-              <span className="font-semibold text-[var(--rate-down)]">
-                ↓ {formatBps(active.pt.rx)}
-              </span>
-              <span className="font-semibold text-[var(--rate-up)]">
-                ↑ {formatBps(active.pt.tx)}
-              </span>
-            </div>
+    <div className="relative flex w-full select-none flex-col">
+      <div ref={wrapRef} className="relative w-full" style={{ height: svgH }}>
+        {data.length === 0 && (
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
+            <span className="bg-[var(--u5-canvas)] px-2">{emptyText}</span>
+          </span>
+        )}
+        <svg
+          role="img"
+          aria-label="Live throughput mirrored histogram: upload above baseline in blue, download below baseline in green"
+          viewBox={`0 0 ${measuredW} ${svgH}`}
+          width="100%"
+          height={svgH}
+          preserveAspectRatio="none"
+          fill="none"
+          className="block w-full cursor-crosshair touch-pan-y"
+          onPointerMove={handlePointer}
+          onPointerDown={handlePointer}
+          onPointerLeave={() => setHoverIdx(null)}
+          onPointerCancel={() => setHoverIdx(null)}
+          onPointerUp={(e) => {
+            if (e.pointerType !== "mouse") setHoverIdx(null);
+          }}
+        >
+          <line
+            x1={0}
+            y1={Math.round(midY * 0.5)}
+            x2={measuredW}
+            y2={Math.round(midY * 0.5)}
+            stroke="var(--u5-hairline)"
+            strokeWidth={1}
+            strokeDasharray="3 4"
+            vectorEffect="non-scaling-stroke"
+          />
+          <line
+            x1={0}
+            y1={midY}
+            x2={measuredW}
+            y2={midY}
+            stroke="var(--u5-border)"
+            strokeWidth={1}
+            vectorEffect="non-scaling-stroke"
+          />
+          <line
+            x1={0}
+            y1={Math.round(svgH - midY * 0.5)}
+            x2={measuredW}
+            y2={Math.round(svgH - midY * 0.5)}
+            stroke="var(--u5-hairline)"
+            strokeWidth={1}
+            strokeDasharray="3 4"
+            vectorEffect="non-scaling-stroke"
+          />
+          {downPath && (
+            <path
+              d={downPath}
+              stroke="var(--rate-down)"
+              strokeWidth={barW}
+              strokeLinecap="butt"
+              shapeRendering="crispEdges"
+              vectorEffect="non-scaling-stroke"
+            />
           )}
-        </>
+          {upPath && (
+            <path
+              d={upPath}
+              stroke="var(--rate-up)"
+              strokeWidth={barW}
+              strokeLinecap="butt"
+              shapeRendering="crispEdges"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {activeBar && (
+            <line
+              x1={activeBar.x}
+              y1={2}
+              x2={activeBar.x}
+              y2={svgH - 2}
+              stroke="var(--u5-ink-3)"
+              strokeWidth={1}
+              strokeDasharray="2 3"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+
+        {activeBar && (
+          <div
+            className={`u5-mono pointer-events-none absolute top-1.5 z-10 inline-flex items-center gap-2.5 rounded-[var(--u5-r-sm)] border border-[var(--u5-border)] bg-[var(--u5-surface)]/95 px-2.5 py-1 text-[length:var(--u5-fs-xs)] shadow-sm backdrop-blur-xs ${
+              activeBar.x > measuredW * 0.62 ? "left-1.5" : "right-1.5"
+            }`}
+          >
+            {activeBar.ts > 0 && (
+              <span className="text-[var(--u5-ink-2)]">
+                {formatTimeShort(activeBar.ts, true)}
+              </span>
+            )}
+            <span className="font-medium text-[var(--rate-up)]">
+              ↑ {formatBps(activeBar.up)}
+            </span>
+            <span className="font-medium text-[var(--rate-down)]">
+              ↓ {formatBps(activeBar.down)}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {xLabels.length > 0 && (
+        <div className="u5-mono mt-1.5 flex items-center justify-between gap-1 text-[length:var(--u5-fs-xs)] leading-none text-[var(--u5-ink-3)]">
+          {xLabels.map((lbl, i) => (
+            <span key={i}>{lbl}</span>
+          ))}
+        </div>
       )}
     </div>
   );
 }
 
-function niceScaleMax(val: number): number {
-  if (val <= 0) return 1000;
-  const exp = Math.floor(Math.log10(val));
-  const base = Math.pow(10, exp);
-  const norm = val / base;
-  if (norm <= 1.2) return 1.2 * base;
-  if (norm <= 2) return 2 * base;
-  if (norm <= 2.5) return 2.5 * base;
-  if (norm <= 5) return 5 * base;
-  return 10 * base;
+/**
+ * 24-Segment WAN Line Health Bar — Exact HomeLab OS IspHealthBar (MIT).
+ */
+export interface HealthSegment {
+  status: "ok" | "degraded" | "outage" | "unknown";
+  tip: string;
+}
+
+export function LineHealthBar({ segments }: { segments: HealthSegment[] }) {
+  return (
+    <div className="flex h-[6px] gap-[1.5px] overflow-hidden rounded-full">
+      {segments.map((slot, idx) => {
+        const color =
+          slot.status === "outage"
+            ? "var(--u5-bad)"
+            : slot.status === "degraded"
+              ? "var(--u5-warn)"
+              : slot.status === "unknown"
+                ? "var(--u5-border)"
+                : "var(--u5-ok)";
+        return (
+          <div
+            key={idx}
+            className="flex-1 rounded-[1px]"
+            title={slot.tip}
+            style={{ background: color }}
+          />
+        );
+      })}
+    </div>
+  );
 }
 
 /**
- * Crisp 2px Vertical Bar Sparkline
- * Adapted from HomeLab OS InlineSparkline (MIT)
- * Supports bidirectional (RX down / TX up) or unidirectional (RTT latency) mode.
+ * Crisp 2px Mirrored Vertical Bar Mini Sparkline — Ported from HomeLab OS InlineSparkline (MIT).
  */
 export function MiniSparkline({
   values,
   upValues,
   color = "var(--rate-down)",
   upColor = "var(--rate-up)",
-  width = 88,
-  height = 26,
+  width = 80,
+  height = 22,
 }: {
   values: number[];
   upValues?: number[];
@@ -343,7 +338,7 @@ export function MiniSparkline({
   const safeUp = hasUp ? upValues.map((v) => (Number.isFinite(v) && v >= 0 ? v : 0)) : [];
   const max = Math.max(0.01, ...safe, ...safeUp);
   const pitch = 3;
-  const slots = Math.max(8, Math.floor((width + 1) / pitch));
+  const slots = Math.max(6, Math.floor((width + 1) / pitch));
   const seriesLen = Math.max(safe.length, safeUp.length);
 
   const pickVal = (arr: number[], slotIdx: number): number | null => {
@@ -408,7 +403,7 @@ export function MiniSparkline({
           strokeWidth={2}
           strokeLinecap="butt"
           shapeRendering="crispEdges"
-          opacity={0.9}
+          opacity={0.92}
         />
       )}
       {upD && (
@@ -425,7 +420,7 @@ export function MiniSparkline({
   );
 }
 
-/** Interactive RTT Trend Line Sparkline for Gateway Cards */
+/** Interactive RTT Trend Sparkline for Gateways View */
 export function LatencySparkline({
   values,
   timestamps,
@@ -459,7 +454,9 @@ export function LatencySparkline({
     tone === "bad" ? "var(--u5-bad)" : tone === "warn" ? "var(--u5-warn)" : "var(--u5-blue)";
 
   const { line, area, pts } = useMemo(() => {
-    if (values.length === 0) return { line: "", area: "", pts: [] as Array<{ x: number; y: number; v: number }> };
+    if (values.length === 0) {
+      return { line: "", area: "", pts: [] as Array<{ x: number; y: number; v: number }> };
+    }
     const padX = 2;
     const padY = 6;
     const plotW = Math.max(20, width - padX * 2);
@@ -492,7 +489,7 @@ export function LatencySparkline({
   return (
     <div ref={wrapRef} className="relative w-full select-none" style={{ height }}>
       {pts.length < 2 ? (
-        <div className="flex h-full items-center justify-center rounded-[var(--u5-r-xs)] bg-[var(--u5-subtle)]/60 text-[11px] text-[var(--u5-ink-3)]">
+        <div className="flex h-full items-center justify-center rounded-[var(--u5-r-xs)] bg-[var(--u5-subtle)]/50 text-[11px] text-[var(--u5-ink-3)]">
           Collecting RTT samples…
         </div>
       ) : (
@@ -504,7 +501,10 @@ export function LatencySparkline({
             className="block w-full cursor-crosshair"
             onPointerMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              const ratio = Math.max(
+                0,
+                Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)),
+              );
               setHoverIdx(Math.round(ratio * (pts.length - 1)));
             }}
             onPointerLeave={() => setHoverIdx(null)}

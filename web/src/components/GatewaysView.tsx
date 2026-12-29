@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { Radio } from "lucide-react";
 import { formatRtt } from "../format";
 import type { GatewayStatus, HistoryPoint } from "../types";
 import { LatencySparkline } from "./ui/Charts";
@@ -57,15 +56,15 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
   }, [gateways, liveHistory]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-6">
       {/* Header & Source Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-[length:var(--u5-fs-lg)] font-semibold tracking-[-0.015em] text-[var(--u5-ink)]">
+        <div className="flex items-center gap-3">
+          <h1 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
             Gateways &amp; WAN Probes
           </h1>
-          <span className="u5-badge u5-mono bg-[var(--u5-ok-soft)] text-[var(--u5-ok)]">
-            {summary.up} / {summary.total} up
+          <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ok)]">
+            {summary.up}/{summary.total} up
           </span>
         </div>
 
@@ -81,33 +80,33 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
         />
       </div>
 
-      {/* 4-Column Summary Strip */}
-      <div
-        className="ui-summary-strip"
-        style={{ "--strip-cols": 4 } as React.CSSProperties}
-      >
-        <div className="ui-summary-cell">
-          <span className="text-[11px] text-[var(--u5-ink-3)]">Healthy Gateways</span>
-          <span className="u5-mono text-[16px] font-semibold text-[var(--u5-ink)]">
-            {summary.up} / {summary.total}
-          </span>
+      {/* Flat Hairline 4-Column Summary */}
+      <div className="grid grid-cols-2 gap-6 border-y border-[var(--u5-hairline)] py-4 sm:grid-cols-4">
+        <div>
+          <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Healthy gateways</div>
+          <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
+            {summary.up}
+            <span className="text-[length:var(--u5-fs-sm)] font-normal text-[var(--u5-ink-3)]">
+              /{summary.total}
+            </span>
+          </div>
         </div>
-        <div className="ui-summary-cell">
-          <span className="text-[11px] text-[var(--u5-ink-3)]">Avg Latency</span>
-          <span className="u5-mono text-[16px] font-semibold text-[var(--u5-ink)]">
+        <div>
+          <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Average RTT</div>
+          <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
             {summary.avgRtt !== null ? formatRtt(summary.avgRtt) : "—"}
-          </span>
+          </div>
         </div>
-        <div className="ui-summary-cell">
-          <span className="text-[11px] text-[var(--u5-ink-3)]">Peak Jitter</span>
-          <span className="u5-mono text-[16px] font-semibold text-[var(--u5-ink)]">
+        <div>
+          <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Peak jitter</div>
+          <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
             {summary.maxJitter !== null ? formatRtt(summary.maxJitter) : "—"}
-          </span>
+          </div>
         </div>
-        <div className="ui-summary-cell">
-          <span className="text-[11px] text-[var(--u5-ink-3)]">Max Loss</span>
-          <span
-            className="u5-mono text-[16px] font-semibold"
+        <div>
+          <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Max packet loss</div>
+          <div
+            className="u5-mono mt-0.5 text-[20px] font-semibold"
             style={{
               color:
                 summary.maxLoss > 5
@@ -118,17 +117,17 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
             }}
           >
             {summary.maxLoss.toFixed(1)}%
-          </span>
+          </div>
         </div>
       </div>
 
-      {/* Gateway Cards Grid */}
+      {/* Flat Hairline Gateway List + RTT Sparklines */}
       {filtered.length === 0 ? (
-        <div className="ui-panel p-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
+        <div className="py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
           No gateways or WAN probes reported for this filter.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((gw) => {
             const tone =
               gw.status === "up" ? "ok" : gw.status === "degraded" ? "warn" : "bad";
@@ -137,32 +136,26 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
             const minRtt = vals.length > 0 ? Math.min(...vals) : null;
             const maxRtt = vals.length > 0 ? Math.max(...vals) : null;
             const avgRtt =
-              vals.length > 0
-                ? vals.reduce((a, b) => a + b, 0) / vals.length
-                : null;
+              vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 
             return (
               <article
                 key={`${gw.source}-${gw.name}`}
-                className="ui-panel ui-panel-glass flex flex-col gap-4 p-4 sm:p-5"
+                className="flex flex-col gap-3 border-b border-[var(--u5-hairline)] pb-5"
               >
-                {/* Card Header */}
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--u5-hairline)] bg-[var(--u5-subtle)]">
-                      <GatewayVendorIcon name={gw.name} source={gw.source} size={18} />
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]">
+                      <GatewayVendorIcon name={gw.name} source={gw.source} size={17} />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="truncate text-[14px] font-semibold text-[var(--u5-ink)]">
+                      <h2 className="truncate text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
                         {gw.name}
                       </h2>
-                      <div className="u5-mono mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--u5-ink-3)]">
-                        <Radio size={11} className="shrink-0" />
-                        <span className="truncate">
-                          {gw.source === "dpinger"
-                            ? "dpinger gateway monitor"
-                            : gw.target ?? "TCP WAN probe"}
-                        </span>
+                      <div className="u5-mono truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                        {gw.source === "dpinger"
+                          ? "dpinger gateway monitor"
+                          : gw.target ?? "TCP WAN probe"}
                       </div>
                     </div>
                   </div>
@@ -189,34 +182,28 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
                   </span>
                 </div>
 
-                {/* RTT / Jitter / Loss Metrics */}
-                <div className="u5-mono grid grid-cols-3 gap-2">
-                  <div className="rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]/75 px-3 py-2">
-                    <div className="font-sans text-[11px] text-[var(--u5-ink-3)]">RTT</div>
+                {/* Flat Key-Value Metrics Row */}
+                <div className="u5-mono grid grid-cols-3 gap-3">
+                  <div>
+                    <div className="font-sans text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                      RTT
+                    </div>
                     <div className="mt-0.5 text-[16px] font-semibold text-[var(--u5-ink)]">
-                      {gw.status === "down" ? "—" : gw.rtt_ms.toFixed(1)}
-                      {gw.status !== "down" && (
-                        <span className="ml-0.5 text-[11px] font-normal text-[var(--u5-ink-3)]">
-                          ms
-                        </span>
-                      )}
+                      {gw.status === "down" ? "—" : formatRtt(gw.rtt_ms)}
                     </div>
                   </div>
-
-                  <div className="rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]/75 px-3 py-2">
-                    <div className="font-sans text-[11px] text-[var(--u5-ink-3)]">Jitter</div>
+                  <div>
+                    <div className="font-sans text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                      Jitter
+                    </div>
                     <div className="mt-0.5 text-[16px] font-semibold text-[var(--u5-ink)]">
-                      {gw.status === "down" ? "—" : gw.stddev_ms.toFixed(2)}
-                      {gw.status !== "down" && (
-                        <span className="ml-0.5 text-[11px] font-normal text-[var(--u5-ink-3)]">
-                          ms
-                        </span>
-                      )}
+                      {gw.status === "down" ? "—" : `${gw.stddev_ms.toFixed(2)} ms`}
                     </div>
                   </div>
-
-                  <div className="rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]/75 px-3 py-2">
-                    <div className="font-sans text-[11px] text-[var(--u5-ink-3)]">Loss</div>
+                  <div>
+                    <div className="font-sans text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                      Loss
+                    </div>
                     <div
                       className="mt-0.5 text-[16px] font-semibold"
                       style={{
@@ -233,10 +220,10 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
                   </div>
                 </div>
 
-                {/* Live RTT Trend Sparkline */}
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-[var(--u5-ink-3)]">
-                    <span>RTT Trend (2m live)</span>
+                {/* Live RTT Sparkline */}
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                    <span>2m live RTT</span>
                     {minRtt !== null && avgRtt !== null && maxRtt !== null && (
                       <span className="u5-mono">
                         {minRtt.toFixed(1)} / {avgRtt.toFixed(1)} / {maxRtt.toFixed(1)} ms
@@ -247,7 +234,7 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
                     values={vals}
                     timestamps={series?.timestamps}
                     tone={tone}
-                    height={56}
+                    height={54}
                   />
                 </div>
               </article>

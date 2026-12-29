@@ -1,16 +1,19 @@
 # Third-Party Notices
 
-This project adapts CSS design tokens, UniFi-inspired layout primitives, segmented control patterns, sparkline rendering, and vendor probe iconography from the following open-source project:
+This project directly ports and adapts design tokens, UniFi-inspired layout primitives, the 3D N150 router chassis illustration, vector hardware device glyphs, mirrored vertical bar throughput histograms, health bars, segmented controls, and probe vendor iconography from the following open-source project:
 
 ## HomeLab OS (`imetn/homelab-os`)
 
 - Repository: https://github.com/imetn/homelab-os
 - License: MIT License
-- Adapted in:
+- Ported / Adapted in:
   - `web/src/styles/tokens.css` (Porcelain Light / Graphite Dark CSS variables & spacing/radius/typography tokens)
-  - `web/src/styles/unifi.css` (UniFi OS shell, hairline table, segmented control, search input, status halo pulse, and translucent mobile dock styling)
-  - `web/src/components/ui/Primitives.tsx` (ARIA segmented control pattern and Cloudflare/Google probe SVGs)
-  - `web/src/components/ui/Charts.tsx` (vertical bar `MiniSparkline` adapted from `InlineSparkline`)
+  - `web/src/styles/unifi.css` (UniFi V5 44px top bar, 50px slim icon rail, whisper borderless tables, segmented control, active client strip, translucent mobile dock, and 3D N150 chassis structural CSS)
+  - `web/src/components/N150Defs.tsx` & `web/src/components/N150Chassis.tsx` (3D N150 router chassis SVG/CSS artwork, port LEDs, and animated live RJ45 cable flows)
+  - `web/src/components/HardwareGlyph.tsx` (vector hardware product icons for Apple devices, NAS/servers, switches/routers, and smart-home/IoT appliances)
+  - `web/src/components/ui/Charts.tsx` (mirrored vertical bar `DualBarChart` ported from `DualAreaChart`, 2px `MiniSparkline` ported from `InlineSparkline`, and 24-segment `LineHealthBar` ported from `IspHealthBar`)
+  - `web/src/components/ui/Primitives.tsx` (pixel-dissolve `BrandMark`, `HalfMoonIcon`, ARIA `SegmentedControl`, and Cloudflare/Google probe SVGs)
+  - `web/src/components/AppShell.tsx` & `web/src/components/OverviewView.tsx` (UniFi OS shell and 2-column Gateway Inspector + flat right main canvas layout)
 
 ```text
 MIT License

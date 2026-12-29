@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
-import { formatLeaseExact, formatLeaseExpiry } from "../format";
+import { formatLeaseExact, formatLeaseExpiry, friendlyHostname } from "../format";
 import type { DeviceInfo } from "../types";
-import { CopyButton, DeviceVendorBadge, StatusDot, VlanPill } from "./ui/Primitives";
+import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
+import { CopyButton, StatusDot, VlanPill } from "./ui/Primitives";
 
 interface DeviceDrawerProps {
   device: DeviceInfo | null;
@@ -35,19 +36,13 @@ export function DeviceDrawer({ device, onClose }: DeviceDrawerProps) {
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--u5-hairline)] px-5 py-4">
           <div className="flex min-w-0 items-center gap-3">
-            <DeviceVendorBadge
-              hostname={device.hostname}
-              vendor={device.vendor}
-              ifaceLabel={device.iface_label}
-              online={isOnline}
-              size="lg"
-            />
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--u5-r-ctrl)] bg-[var(--u5-subtle)]">
+              <HardwareGlyph kind={inferDeviceKind(device)} size="sm" dim={!isOnline} />
+            </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-[16px] font-semibold tracking-[-0.015em] text-[var(--u5-ink)]">
-                  {device.hostname ?? "Unknown host"}
-                </h2>
-              </div>
+              <h2 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--u5-ink)]">
+                {friendlyHostname(device.hostname)}
+              </h2>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span
                   className="u5-badge"
@@ -68,25 +63,29 @@ export function DeviceDrawer({ device, onClose }: DeviceDrawerProps) {
             type="button"
             onClick={onClose}
             aria-label="Close device details"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)] text-[var(--u5-ink-2)] transition hover:bg-[var(--u5-hover)] hover:text-[var(--u5-ink)]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)] text-[var(--u5-ink-2)] transition hover:bg-[var(--u5-hover)] hover:text-[var(--u5-ink)] cursor-pointer"
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Drawer Body */}
+        {/* Drawer Body — Flat Hairline Sections */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
           {/* Identity & Network */}
-          <section className="space-y-2">
+          <section className="space-y-1.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--u5-ink-3)]">
               Identity &amp; Network
             </h3>
-            <div className="ui-panel divide-y divide-[var(--u5-hairline)] overflow-hidden">
-              <KeyValueRow label="Hostname" value={device.hostname ?? "Unknown"} copyValue={device.hostname} />
+            <div className="divide-y divide-[var(--u5-hairline)] border-y border-[var(--u5-hairline)]">
+              <KeyValueRow
+                label="Hostname"
+                value={device.hostname ?? "Unknown"}
+                copyValue={device.hostname}
+              />
               <KeyValueRow label="Vendor (OUI)" value={device.vendor ?? "Unknown"} />
               <KeyValueRow label="MAC Address" value={device.mac} copyValue={device.mac} mono />
               <KeyValueRow
-                label="Network / VLAN"
+                label="Zone / Interface"
                 value={
                   <span className="inline-flex items-center gap-2">
                     <VlanPill label={device.iface_label} />
@@ -112,20 +111,20 @@ export function DeviceDrawer({ device, onClose }: DeviceDrawerProps) {
           </section>
 
           {/* IPv4 Addresses */}
-          <section className="space-y-2">
+          <section className="space-y-1.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--u5-ink-3)]">
               IPv4 Addresses ({device.ipv4s.length})
             </h3>
-            <div className="ui-panel divide-y divide-[var(--u5-hairline)] overflow-hidden">
+            <div className="divide-y divide-[var(--u5-hairline)] border-y border-[var(--u5-hairline)]">
               {device.ipv4s.length === 0 ? (
-                <div className="px-4 py-3 text-[12px] text-[var(--u5-ink-3)]">
+                <div className="py-3 text-[12px] text-[var(--u5-ink-3)]">
                   No IPv4 address recorded
                 </div>
               ) : (
                 device.ipv4s.map((ip, idx) => (
                   <div
                     key={ip}
-                    className="flex items-center justify-between gap-2 px-4 py-2.5"
+                    className="flex items-center justify-between gap-2 py-2.5"
                   >
                     <div className="flex items-center gap-2">
                       <span className="u5-mono text-[13px] font-medium text-[var(--u5-ink)]">
@@ -145,13 +144,13 @@ export function DeviceDrawer({ device, onClose }: DeviceDrawerProps) {
           </section>
 
           {/* IPv6 Addresses */}
-          <section className="space-y-2">
+          <section className="space-y-1.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--u5-ink-3)]">
               IPv6 Addresses ({device.ipv6s.length})
             </h3>
-            <div className="ui-panel divide-y divide-[var(--u5-hairline)] overflow-hidden">
+            <div className="divide-y divide-[var(--u5-hairline)] border-y border-[var(--u5-hairline)]">
               {device.ipv6s.length === 0 ? (
-                <div className="px-4 py-3 text-[12px] text-[var(--u5-ink-3)]">
+                <div className="py-3 text-[12px] text-[var(--u5-ink-3)]">
                   No IPv6 address recorded
                 </div>
               ) : (
@@ -160,7 +159,7 @@ export function DeviceDrawer({ device, onClose }: DeviceDrawerProps) {
                   return (
                     <div
                       key={ip}
-                      className="flex items-center justify-between gap-2 px-4 py-2.5"
+                      className="flex items-center justify-between gap-2 py-2.5"
                     >
                       <div className="min-w-0">
                         <div className="u5-mono break-all text-[12px] text-[var(--u5-ink)]">
@@ -195,7 +194,7 @@ function KeyValueRow({
   mono?: boolean;
 }) {
   return (
-    <div className="flex min-h-[42px] items-center justify-between gap-3 px-4 py-2 text-[12px]">
+    <div className="flex min-h-[38px] items-center justify-between gap-3 py-2 text-[12px]">
       <span className="shrink-0 text-[var(--u5-ink-2)]">{label}</span>
       <div className="flex min-w-0 items-center justify-end gap-1.5">
         <span

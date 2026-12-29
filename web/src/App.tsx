@@ -4,6 +4,7 @@ import { DeviceDrawer } from "./components/DeviceDrawer";
 import { DevicesView } from "./components/DevicesView";
 import { GatewaysView } from "./components/GatewaysView";
 import { InterfacesView } from "./components/InterfacesView";
+import { N150Defs } from "./components/N150Defs";
 import { OverviewView } from "./components/OverviewView";
 import { useTelemetry } from "./hooks/useTelemetry";
 import type { DeviceInfo } from "./types";
@@ -51,16 +52,6 @@ export function App() {
     return telemetry.devices.find((d) => d.mac === selectedDeviceMac) ?? null;
   }, [selectedDeviceMac, telemetry.devices]);
 
-  const counts = useMemo(
-    () => ({
-      interfaces: interfaces.length,
-      gatewaysUp: gateways.filter((g) => g.status === "up").length,
-      gatewaysTotal: gateways.length,
-      devicesOnline: telemetry.devices.filter((d) => d.status === "online").length,
-    }),
-    [interfaces, gateways, telemetry.devices],
-  );
-
   const handleOpenInterface = (iface: string) => {
     setSelectedIface(iface);
     setSection("interfaces");
@@ -68,6 +59,7 @@ export function App() {
 
   return (
     <>
+      <N150Defs />
       <AppShell
         activeSection={section}
         onSelectSection={setSection}
@@ -79,7 +71,7 @@ export function App() {
         onTogglePaused={telemetry.togglePaused}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
-        counts={counts}
+        fullBleed={section === "overview"}
       >
         {section === "overview" && (
           <OverviewView
@@ -89,6 +81,12 @@ export function App() {
             gateways={gateways}
             devices={telemetry.devices}
             liveHistory={telemetry.liveHistory}
+            history={telemetry.history}
+            range={telemetry.range}
+            historyLoading={telemetry.historyLoading}
+            onChangeRange={telemetry.setRange}
+            selectedIface={selectedIface}
+            onSelectIface={setSelectedIface}
             onOpenInterface={handleOpenInterface}
             onOpenGateways={() => setSection("gateways")}
             onOpenDevices={() => setSection("devices")}

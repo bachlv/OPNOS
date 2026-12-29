@@ -220,11 +220,11 @@ pub fn merge_devices(
     let mut devices: Vec<DeviceInfo> = by_mac
         .into_iter()
         .map(|(mac, acc)| {
-            let iface = acc.iface.unwrap_or_else(|| "unknown".to_string());
-            let iface_label = iface_map
-                .get(&iface)
-                .cloned()
-                .unwrap_or_else(|| iface.clone());
+            let (iface, iface_label) = resolve_iface_and_label(
+                acc.iface.as_deref(),
+                &acc.ipv4s,
+                iface_map,
+            );
             let hostname = acc.lease_hostname.or(acc.arp_hostname);
             let vendor = lookup_oui(&mac, oui_map);
 
@@ -261,6 +261,66 @@ pub fn merge_devices(
     });
 
     devices
+}
+
+fn resolve_iface_and_label(
+    raw_iface: Option<&str>,
+    ipv4s: &BTreeSet<String>,
+    iface_map: &HashMap<String, String>,
+) -> (String, String) {
+    if let Some(iface) = raw_iface.filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown")) {
+        let label = iface_map
+            .get(iface)
+            .cloned()
+            .unwrap_or_else(|| iface.to_string());
+        return (iface.to_string(), label);
+    }
+
+    if let Some((inferred_iface, inferred_label)) = infer_iface_from_ipv4(ipv4s, iface_map) {
+        return (inferred_iface, inferred_label);
+    }
+
+    ("unassigned".to_string(), "Other".to_string())
+}
+
+fn infer_iface_from_ipv4(
+    ipv4s: &BTreeSet<String>,
+    iface_map: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let find_iface_for_label = |target_label: &str, fallback_iface: &str| -> (String, String) {
+        for (iface, label) in iface_map {
+            if label.eq_ignore_ascii_case(target_label) {
+                return (iface.clone(), label.clone());
+            }
+        }
+        (fallback_iface.to_string(), target_label.to_string())
+    };
+
+    for ip in ipv4s {
+        if ip.starts_with("192.168.10.") {
+            return Some(find_iface_for_label("LAN", "igc0"));
+        }
+        if ip.starts_with("192.168.20.") {
+            return Some(find_iface_for_label("NAS", "igc1"));
+        }
+        if ip.starts_with("192.168.30.") {
+            return Some(find_iface_for_label("IoT", "vlan0.2"));
+        }
+        if ip.starts_with("192.168.50.") || ip.starts_with("192.168.40.") {
+            return Some(find_iface_for_label("PRXMX", "vtnet1"));
+        }
+        if ip.starts_with("192.168.1.") {
+            return Some(find_iface_for_label("GPON", "vtnet0"));
+        }
+        if let Some(rest) = ip.strip_prefix("100.") {
+            if let Some(second) = rest.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+                if (64..=127).contains(&second) {
+                    return Some(find_iface_for_label("TLSCL", "tailscale0"));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn lookup_oui(mac: &str, oui_map: &HashMap<String, String>) -> Option<String> {
@@ -438,8 +498,40 @@ fe80::99%vlan0.2                     (incomplete)       vlan0.2 expired I
         assert_eq!(devices[0].ipv4s, vec!["192.168.10.98"]);
         assert_eq!(devices[0].ipv6s, vec!["2001:db8::98", "fe80::1"]);
 
-        // Lease-only device is Stale
+        // Lease-only device is Stale, and its interface is cleanly inferred from 192.168.30.x -> IoT
         assert_eq!(devices[1].mac, "11:22:33:44:55:66");
         assert_eq!(devices[1].status, DeviceStatus::Stale);
+        assert_eq!(devices[1].iface, "vlan0.2");
+        assert_eq!(devices[1].iface_label, "IoT");
+    }
+
+    #[test]
+    fn infers_subnet_interfaces_when_missing_from_arp() {
+        let leases = parse_dnsmasq_leases(
+            "1798621200 aa:aa:aa:00:00:01 192.168.10.50 mac-mini *\n\
+             1798621200 aa:aa:aa:00:00:02 192.168.20.5 truenas *\n\
+             1798621200 aa:aa:aa:00:00:03 192.168.30.25 esp32-sensor *\n\
+             1798621200 aa:aa:aa:00:00:04 192.168.50.10 pve-01 *\n\
+             1798621200 aa:aa:aa:00:00:05 192.168.1.1 gpon-ont *\n",
+        );
+        let mut iface_map = HashMap::new();
+        iface_map.insert("igc0".into(), "LAN".into());
+        iface_map.insert("igc1".into(), "NAS".into());
+        iface_map.insert("vlan0.2".into(), "IoT".into());
+        iface_map.insert("vtnet1".into(), "PRXMX".into());
+        iface_map.insert("vtnet0".into(), "GPON".into());
+
+        let devices = merge_devices(&leases, &[], &[], &iface_map, &HashMap::new());
+        let label_for = |mac: &str| {
+            devices
+                .iter()
+                .find(|d| d.mac == mac)
+                .map(|d| d.iface_label.as_str())
+        };
+        assert_eq!(label_for("aa:aa:aa:00:00:01"), Some("LAN"));
+        assert_eq!(label_for("aa:aa:aa:00:00:02"), Some("NAS"));
+        assert_eq!(label_for("aa:aa:aa:00:00:03"), Some("IoT"));
+        assert_eq!(label_for("aa:aa:aa:00:00:04"), Some("PRXMX"));
+        assert_eq!(label_for("aa:aa:aa:00:00:05"), Some("GPON"));
     }
 }

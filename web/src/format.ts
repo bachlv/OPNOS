@@ -100,3 +100,55 @@ export function formatCount(n: number): string {
   if (!Number.isFinite(n)) return "0";
   return n.toLocaleString();
 }
+
+export function formatUptimeCompact(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return "—";
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
+}
+
+export function formatGb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 GB";
+  const gb = bytes / 1_000_000_000;
+  if (gb >= 1000) return `${(gb / 1000).toFixed(2)} TB`;
+  if (gb >= 100) return `${gb.toFixed(0)} GB`;
+  if (gb >= 10) return `${gb.toFixed(1)} GB`;
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / 1_000_000;
+  if (mb >= 1) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  return `${Math.round(bytes / 1000)} KB`;
+}
+
+export function formatMemGbPair(usedBytes: number, totalBytes: number): string {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "—";
+  const gib = 1024 * 1024 * 1024;
+  const used = usedBytes / gib;
+  const total = totalBytes / gib;
+  return `${used.toFixed(used >= 10 ? 1 : 2)} / ${total.toFixed(total >= 10 ? 1 : 2)} GB`;
+}
+
+/**
+ * Strips common local search-domain suffixes for clean display in tables/strips
+ * while leaving full FQDNs available in the device inspector drawer.
+ */
+export function friendlyHostname(hostname?: string | null): string {
+  if (!hostname) return "Unknown host";
+  const trimmed = hostname.trim();
+  if (!trimmed) return "Unknown host";
+  const stripped = trimmed.replace(
+    /\.(home\.arpa|home|lan|local|internal)$/i,
+    "",
+  );
+  return stripped || trimmed;
+}
+
+export function middleEllipsis(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const head = Math.ceil((maxLen - 1) * 0.58);
+  const tail = Math.max(2, maxLen - 1 - head);
+  return `${text.slice(0, head).trimEnd()}…${text.slice(-tail).trimStart()}`;
+}

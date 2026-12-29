@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { ChevronRight, Search, X } from "lucide-react";
-import { formatLeaseExpiry } from "../format";
+import { formatLeaseExpiry, friendlyHostname } from "../format";
 import type { DeviceInfo } from "../types";
-import { DeviceVendorBadge, SegmentedControl, StatusDot, VlanPill } from "./ui/Primitives";
+import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
+import { SegmentedControl, StatusDot, VlanPill } from "./ui/Primitives";
 
 const BASE_VLAN_FILTERS = ["All", "LAN", "IoT", "NAS", "PRXMX", "GPON"];
 
@@ -73,22 +74,22 @@ export function DevicesView({
       })
       .sort((a, b) => {
         if (a.status !== b.status) return a.status === "online" ? -1 : 1;
-        return (a.hostname ?? a.mac).localeCompare(b.hostname ?? b.mac);
+        return friendlyHostname(a.hostname).localeCompare(friendlyHostname(b.hostname));
       });
   }, [devices, query, vlanFilter, statusFilter]);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       {/* Header & Controls Toolbar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-[length:var(--u5-fs-lg)] font-semibold tracking-[-0.015em] text-[var(--u5-ink)]">
+        <div className="flex items-center gap-3">
+          <h1 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
             Client Devices
           </h1>
-          <span className="u5-badge u5-mono bg-[var(--u5-ok-soft)] text-[var(--u5-ok)]">
+          <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ok)]">
             {onlineCount} online
           </span>
-          <span className="u5-mono text-[12px] text-[var(--u5-ink-3)]">
+          <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
             {devices.length} total
           </span>
         </div>
@@ -108,7 +109,7 @@ export function DevicesView({
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Clear search"
-                className="text-[var(--u5-ink-3)] hover:text-[var(--u5-ink)]"
+                className="text-[var(--u5-ink-3)] hover:text-[var(--u5-ink)] cursor-pointer"
               >
                 <X size={13} />
               </button>
@@ -128,8 +129,8 @@ export function DevicesView({
         </div>
       </div>
 
-      {/* Interface / VLAN Filter Pills */}
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter by interface or VLAN">
+      {/* Flat VLAN / Zone Filter Pills */}
+      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter by zone or VLAN">
         {vlanPills.map((label) => {
           const active = vlanFilter === label;
           const count = countsByVlan[label] ?? 0;
@@ -140,12 +141,9 @@ export function DevicesView({
               role="tab"
               aria-selected={active}
               onClick={() => setVlanFilter(label)}
-              className="inline-flex items-center gap-1.5 rounded-[var(--u5-r-sm)] border px-2.5 py-1 text-[12px] font-medium transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-[var(--u5-r-sm)] px-2.5 py-1 text-[12px] font-medium transition cursor-pointer"
               style={{
-                backgroundColor: active ? "var(--u5-selected)" : "var(--u5-surface)",
-                borderColor: active
-                  ? "color-mix(in srgb, var(--u5-blue) 45%, transparent)"
-                  : "var(--u5-hairline)",
+                backgroundColor: active ? "var(--u5-selected)" : "var(--u5-subtle)",
                 color: active ? "var(--u5-blue)" : "var(--u5-ink-2)",
               }}
             >
@@ -156,14 +154,14 @@ export function DevicesView({
         })}
       </div>
 
-      {/* Desktop UniFi Tabular List */}
-      <section className="ui-panel hidden overflow-hidden md:block">
+      {/* Desktop Whisper Borderless UniFi Table */}
+      <section className="hidden border-t border-[var(--u5-hairline)] pt-2 md:block">
         <div className="overflow-x-auto">
           <table className="u5-table">
             <thead>
               <tr>
                 <th>Device</th>
-                <th>Network</th>
+                <th>Zone</th>
                 <th>IP Addresses</th>
                 <th>MAC Address</th>
                 <th>DHCP Lease</th>
@@ -181,6 +179,7 @@ export function DevicesView({
                 filtered.map((dev) => {
                   const isOnline = dev.status === "online";
                   const isSelected = selectedMac === dev.mac;
+                  const displayName = friendlyHostname(dev.hostname);
                   return (
                     <tr
                       key={dev.mac}
@@ -188,22 +187,22 @@ export function DevicesView({
                       className={`clickable ${isSelected ? "selected" : ""}`}
                     >
                       <td>
-                        <div className="flex min-w-0 items-center gap-3">
-                          <DeviceVendorBadge
-                            hostname={dev.hostname}
-                            vendor={dev.vendor}
-                            ifaceLabel={dev.iface_label}
-                            online={isOnline}
-                            size="md"
-                          />
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]">
+                            <HardwareGlyph
+                              kind={inferDeviceKind(dev)}
+                              size="xs"
+                              dim={!isOnline}
+                            />
+                          </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span
-                                className={`truncate font-semibold ${
+                                className={`truncate font-medium ${
                                   isOnline ? "text-[var(--u5-ink)]" : "text-[var(--u5-ink-3)]"
                                 }`}
                               >
-                                {dev.hostname ?? "Unknown host"}
+                                {displayName}
                               </span>
                               <StatusDot tone={isOnline ? "ok" : "offline"} size="xs" />
                             </div>
@@ -225,7 +224,7 @@ export function DevicesView({
                         <div className="u5-mono flex flex-col gap-0.5">
                           {dev.ipv4s.length > 0 ? (
                             dev.ipv4s.map((ip) => (
-                              <span key={ip} className="font-medium text-[var(--u5-blue)]">
+                              <span key={ip} className="font-medium text-[var(--u5-ink)]">
                                 {ip}
                               </span>
                             ))
@@ -233,7 +232,10 @@ export function DevicesView({
                             <span className="text-[var(--u5-ink-3)]">—</span>
                           )}
                           {dev.ipv6s.length > 0 && (
-                            <span className="truncate text-[11px] text-[var(--u5-ink-3)]" title={dev.ipv6s.join(", ")}>
+                            <span
+                              className="max-w-[220px] truncate text-[11px] text-[var(--u5-ink-3)]"
+                              title={dev.ipv6s.join(", ")}
+                            >
                               {dev.ipv6s[0]}
                               {dev.ipv6s.length > 1 ? ` +${dev.ipv6s.length - 1}` : ""}
                             </span>
@@ -247,15 +249,9 @@ export function DevicesView({
                       <td className="text-right">
                         <div className="inline-flex items-center justify-end gap-2">
                           <span
-                            className="u5-badge"
-                            style={{
-                              backgroundColor: isOnline
-                                ? "var(--u5-ok-soft)"
-                                : "var(--u5-subtle)",
-                              color: isOnline ? "var(--u5-ok)" : "var(--u5-ink-3)",
-                            }}
+                            className="u5-mono text-[length:var(--u5-fs-xs)] font-medium"
+                            style={{ color: isOnline ? "var(--u5-ok)" : "var(--u5-ink-3)" }}
                           >
-                            <StatusDot tone={isOnline ? "ok" : "offline"} size="xs" />
                             {isOnline ? "Online" : "Stale"}
                           </span>
                           <ChevronRight size={14} className="text-[var(--u5-ink-3)]" />
@@ -270,8 +266,8 @@ export function DevicesView({
         </div>
       </section>
 
-      {/* Mobile UniFi Grouped Device List */}
-      <section className="ui-panel divide-y divide-[var(--u5-hairline)] overflow-hidden md:hidden">
+      {/* Mobile Grouped Device List */}
+      <section className="u5-m-card divide-y divide-[var(--u5-hairline)] md:hidden">
         {filtered.length === 0 ? (
           <div className="px-4 py-10 text-center text-[13px] text-[var(--u5-ink-3)]">
             No matching devices found.
@@ -287,17 +283,17 @@ export function DevicesView({
                 className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition active:bg-[var(--u5-hover)]"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <DeviceVendorBadge
-                    hostname={dev.hostname}
-                    vendor={dev.vendor}
-                    ifaceLabel={dev.iface_label}
-                    online={isOnline}
-                    size="md"
-                  />
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)]">
+                    <HardwareGlyph
+                      kind={inferDeviceKind(dev)}
+                      size="xs"
+                      dim={!isOnline}
+                    />
+                  </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-semibold text-[var(--u5-ink)]">
-                        {dev.hostname ?? "Unknown host"}
+                      <span className="truncate text-[13px] font-medium text-[var(--u5-ink)]">
+                        {friendlyHostname(dev.hostname)}
                       </span>
                       <StatusDot tone={isOnline ? "ok" : "offline"} size="xs" />
                     </div>

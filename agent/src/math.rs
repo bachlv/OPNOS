@@ -1,3 +1,5 @@
+use std::net::Ipv6Addr;
+
 use opnsense_shared::InterfaceRate;
 
 /// Raw CPU tick counters from FreeBSD `kern.cp_time`: [user, nice, sys, intr, idle].
@@ -129,6 +131,33 @@ fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
+/// Returns true if an IPv6 address is a globally routable unicast address (2000::/3).
+pub fn is_global_unicast_v6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let first = ip.segments()[0];
+    // Exclude link-local (fe80::/10) and ULA (fc00::/7)
+    (first & 0xffc0) != 0xfe80 && (first & 0xfe00) != 0xfc00
+}
+
+/// Masks a global unicast IPv6 address to the given prefix length (defaulting to /64 when
+/// outside 32..=64) and formats it as `<network>/<prefix_len>`.
+pub fn format_ipv6_prefix(ip: Ipv6Addr, prefix_len: u8) -> Option<String> {
+    if !is_global_unicast_v6(ip) {
+        return None;
+    }
+    let len = if (32..=64).contains(&prefix_len) {
+        prefix_len
+    } else {
+        64
+    };
+    let bits = u128::from(ip);
+    let mask = !0u128 << (128 - len as u32);
+    let net = Ipv6Addr::from(bits & mask);
+    Some(format!("{net}/{len}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +255,28 @@ mod tests {
         assert_eq!(rate.tx_bps, 0);
         assert_eq!(rate.rx_pps, 0);
         assert_eq!(rate.tx_pps, 0);
+    }
+
+    #[test]
+    fn formats_global_ipv6_prefix_and_ignores_local() {
+        let global: Ipv6Addr = "2001:db8:100:10:200:5eff:fe00:5301".parse().unwrap();
+        assert_eq!(
+            format_ipv6_prefix(global, 64).as_deref(),
+            Some("2001:db8:100:10::/64")
+        );
+        assert_eq!(
+            format_ipv6_prefix(global, 56).as_deref(),
+            Some("2001:db8:100::/56")
+        );
+        assert_eq!(
+            format_ipv6_prefix(global, 128).as_deref(),
+            Some("2001:db8:100:10::/64")
+        );
+
+        let link_local: Ipv6Addr = "fe80::1".parse().unwrap();
+        assert_eq!(format_ipv6_prefix(link_local, 64), None);
+
+        let ula: Ipv6Addr = "fd00:1234::1".parse().unwrap();
+        assert_eq!(format_ipv6_prefix(ula, 64), None);
     }
 }

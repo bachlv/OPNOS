@@ -1,37 +1,42 @@
-import { useMemo } from "react";
-import {
-  ArrowDown,
-  ArrowRight,
-  ArrowUp,
-  Clock,
-  Cpu,
-  Gauge,
-  MemoryStick,
-} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Globe, Shield } from "lucide-react";
 import {
   formatBps,
-  formatBpsParts,
-  formatBytes,
-  formatPps,
+  formatGb,
+  formatMemGbPair,
   formatRtt,
-  formatUptime,
+  formatUptimeCompact,
+  friendlyHostname,
+  middleEllipsis,
 } from "../format";
 import type {
   DeviceInfo,
   GatewayStatus,
   HelloPayload,
   HistoryPoint,
+  HistoryRange,
   InterfaceRate,
   SystemSnapshot,
 } from "../types";
-import { MiniSparkline, ThroughputChart } from "./ui/Charts";
+import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
+import { N150Chassis, type ChassisPortInfo } from "./N150Chassis";
 import {
-  DeviceVendorBadge,
-  GatewayChassisIcon,
-  GatewayVendorIcon,
-  StatusDot,
-  VlanPill,
-} from "./ui/Primitives";
+  DualBarChart,
+  LineHealthBar,
+  MiniSparkline,
+  type HealthSegment,
+} from "./ui/Charts";
+import { GatewayVendorIcon, SegmentedControl, StatusDot } from "./ui/Primitives";
+
+const RANGE_OPTIONS: ReadonlyArray<{ id: HistoryRange; label: string }> = [
+  { id: "2m", label: "2m" },
+  { id: "15m", label: "15m" },
+  { id: "1h", label: "1h" },
+  { id: "6h", label: "6h" },
+  { id: "24h", label: "24h" },
+];
+
+const ZONE_ORDER = ["LAN", "IoT", "NAS", "PRXMX", "GPON"];
 
 interface OverviewViewProps {
   hello: HelloPayload | null;
@@ -40,6 +45,12 @@ interface OverviewViewProps {
   gateways: GatewayStatus[];
   devices: DeviceInfo[];
   liveHistory: HistoryPoint[];
+  history: HistoryPoint[];
+  range: HistoryRange;
+  historyLoading: boolean;
+  onChangeRange: (range: HistoryRange) => void;
+  selectedIface: string;
+  onSelectIface: (iface: string) => void;
   onOpenInterface: (iface: string) => void;
   onOpenGateways: () => void;
   onOpenDevices: () => void;
@@ -53,11 +64,19 @@ export function OverviewView({
   gateways,
   devices,
   liveHistory,
+  history,
+  range,
+  historyLoading,
+  onChangeRange,
+  selectedIface,
+  onSelectIface,
   onOpenInterface,
   onOpenGateways,
   onOpenDevices,
   onSelectDevice,
 }: OverviewViewProps) {
+  const [sidebarTab, setSidebarTab] = useState<"wan" | "vpn">("wan");
+
   const wanIface = useMemo(() => {
     return (
       interfaces.find((i) => i.label.toUpperCase() === "WAN") ??
@@ -67,34 +86,175 @@ export function OverviewView({
     );
   }, [interfaces]);
 
-  const wanSeries = useMemo(() => {
-    if (!wanIface) return [];
-    return liveHistory.map((pt) => {
-      const hit = pt.interfaces.find((i) => i.iface === wanIface.iface);
+  const activeChartIface = useMemo(() => {
+    const exact = interfaces.find((i) => i.iface === selectedIface);
+    return exact ?? wanIface;
+  }, [interfaces, selectedIface, wanIface]);
+
+  // 3D N150 Chassis 6-port mapping: WAN, LAN, NAS, PRXMX, IoT, GPON
+  const chassisPorts: ChassisPortInfo[] = useMemo(() => {
+    const wanted = ["WAN", "LAN", "NAS", "PRXMX", "IoT", "GPON"];
+    return wanted.map((label) => {
+      const hit = interfaces.find((i) => i.label.toUpperCase() === label.toUpperCase());
+      return {
+        label,
+        linkUp: hit?.link_up ?? false,
+        isWan: label === "WAN",
+        rxMbps: hit ? hit.rx_bps / 1_000_000 : 0,
+        txMbps: hit ? hit.tx_bps / 1_000_000 : 0,
+      };
+    });
+  }, [interfaces]);
+
+  // Throughput chart series for selected interface & range
+  const chartSeries = useMemo(() => {
+    if (!activeChartIface) return [];
+    return history.map((pt) => {
+      const hit = pt.interfaces.find((i) => i.iface === activeChartIface.iface);
       return {
         ts: pt.ts_unix_ms,
         rx: hit?.rx_bps ?? 0,
         tx: hit?.tx_bps ?? 0,
       };
     });
-  }, [liveHistory, wanIface]);
+  }, [history, activeChartIface]);
 
-  const wanPeaks = useMemo(() => {
+  const chartPeaks = useMemo(() => {
     let rx = 0;
     let tx = 0;
-    for (const p of wanSeries) {
+    for (const p of chartSeries) {
       if (p.rx > rx) rx = p.rx;
       if (p.tx > tx) tx = p.tx;
     }
     return { rx, tx };
-  }, [wanSeries]);
+  }, [chartSeries]);
 
+  const wanPeaks = useMemo(() => {
+    if (!wanIface) return { rx: 0, tx: 0 };
+    let rx = wanIface.rx_bps;
+    let tx = wanIface.tx_bps;
+    for (const pt of liveHistory) {
+      const hit = pt.interfaces.find((i) => i.iface === wanIface.iface);
+      if (hit) {
+        if (hit.rx_bps > rx) rx = hit.rx_bps;
+        if (hit.tx_bps > tx) tx = hit.tx_bps;
+      }
+    }
+    return { rx, tx };
+  }, [liveHistory, wanIface]);
+
+  // 24-segment WAN line health bar built from liveHistory gateway samples + current WAN state
+  const { healthSegments, healthPct, wanLossPct } = useMemo(() => {
+    const wanGw =
+      gateways.find((g) => /wan|pppoe/i.test(g.name)) ??
+      gateways.find((g) => /cloudflare/i.test(g.name)) ??
+      gateways[0] ??
+      null;
+
+    const currentLoss = wanGw?.loss_pct ?? 0;
+    const isWanDown = (wanIface && !wanIface.link_up) || wanGw?.status === "down";
+    const isWanDegraded = wanGw?.status === "degraded" || currentLoss > 0;
+
+    const slots = 24;
+    const segments: HealthSegment[] = [];
+    let healthyCount = 0;
+
+    if (liveHistory.length >= 6 && wanGw) {
+      for (let i = 0; i < slots; i++) {
+        const start = Math.floor((i / slots) * liveHistory.length);
+        const end = Math.max(start + 1, Math.floor(((i + 1) / slots) * liveHistory.length));
+        let maxLoss = 0;
+        let maxRtt = 0;
+        let seen = false;
+        for (let k = start; k < Math.min(liveHistory.length, end); k++) {
+          const hit = liveHistory[k].gateways.find((g) => g.name === wanGw.name);
+          if (hit) {
+            seen = true;
+            if (hit.loss_pct > maxLoss) maxLoss = hit.loss_pct;
+            if (hit.rtt_ms > maxRtt) maxRtt = hit.rtt_ms;
+          }
+        }
+        if (!seen) {
+          segments.push({ status: "ok", tip: `Segment ${i + 1}: Nominal` });
+          healthyCount++;
+        } else if (maxLoss >= 50) {
+          segments.push({
+            status: "outage",
+            tip: `Segment ${i + 1}: Outage (${maxLoss.toFixed(0)}% loss)`,
+          });
+        } else if (maxLoss > 0 || maxRtt > 180) {
+          segments.push({
+            status: "degraded",
+            tip: `Segment ${i + 1}: Degraded (${maxRtt.toFixed(0)}ms, ${maxLoss.toFixed(1)}% loss)`,
+          });
+          healthyCount += 0.5;
+        } else {
+          segments.push({
+            status: "ok",
+            tip: `Segment ${i + 1}: Healthy (${maxRtt.toFixed(1)}ms)`,
+          });
+          healthyCount++;
+        }
+      }
+    } else {
+      for (let i = 0; i < slots; i++) {
+        const isLast = i === slots - 1;
+        if (isLast && isWanDown) {
+          segments.push({ status: "outage", tip: "WAN link down" });
+        } else if (isLast && isWanDegraded) {
+          segments.push({ status: "degraded", tip: `WAN degraded (${currentLoss.toFixed(1)}% loss)` });
+          healthyCount += 0.5;
+        } else {
+          segments.push({ status: "ok", tip: "WAN healthy" });
+          healthyCount++;
+        }
+      }
+    }
+
+    const pct = Math.max(0, Math.min(100, (healthyCount / slots) * 100));
+    return { healthSegments: segments, healthPct: pct, wanLossPct: currentLoss };
+  }, [gateways, liveHistory, wanIface]);
+
+  // Horizontal 5-icon latency strip: prioritize Cloudflare, Google, ProtonSG v4, ProtonSG v6, ProtonVN
+  const probeStrip = useMemo(() => {
+    const score = (g: GatewayStatus) => {
+      const n = g.name.toLowerCase();
+      if (n.includes("cloudflare")) return 1;
+      if (n.includes("google")) return 2;
+      if (n.includes("protonsg") && n.includes("v4")) return 3;
+      if (n.includes("protonsg") && n.includes("v6")) return 4;
+      if (n.includes("protonsg")) return 3.5;
+      if (n.includes("protonvn")) return 5;
+      if (n.includes("wan")) return 6;
+      return 10;
+    };
+    return [...gateways].sort((a, b) => score(a) - score(b)).slice(0, 5);
+  }, [gateways]);
+
+  // Primary VPN gateway for the left inspector blue highlight row
+  const primaryVpnGw = useMemo(() => {
+    return (
+      gateways.find((g) => /proton|wg|vpn/i.test(g.name) && g.status === "up") ??
+      gateways.find((g) => /proton|wg|vpn/i.test(g.name)) ??
+      gateways.find((g) => g.source === "dpinger") ??
+      null
+    );
+  }, [gateways]);
+
+  // VPN / Tunnel interfaces for the VPN segmented tab
+  const vpnInterfaces = useMemo(() => {
+    return interfaces.filter((i) =>
+      /proton|wg|tlscl|tailscale|vpn/i.test(`${i.label} ${i.iface}`),
+    );
+  }, [interfaces]);
+
+  // Mini sparklines for bottom Interfaces & Links list
   const ifaceSparklines = useMemo(() => {
     const map = new Map<string, { rx: number[]; tx: number[] }>();
     for (const iface of interfaces) {
       map.set(iface.iface, { rx: [], tx: [] });
     }
-    const recent = liveHistory.slice(-36);
+    const recent = liveHistory.slice(-32);
     for (const pt of recent) {
       for (const item of pt.interfaces) {
         const bucket = map.get(item.iface);
@@ -107,552 +267,706 @@ export function OverviewView({
     return map;
   }, [interfaces, liveHistory]);
 
-  const deviceSummary = useMemo(() => {
-    const online = devices.filter((d) => d.status === "online");
-    const stale = devices.length - online.length;
-    const byVlan = new Map<string, number>();
-    for (const d of devices) {
-      byVlan.set(d.iface_label, (byVlan.get(d.iface_label) ?? 0) + 1);
+  // Devices & Zones
+  const onlineDevices = useMemo(
+    () => devices.filter((d) => d.status === "online"),
+    [devices],
+  );
+
+  const activeClientTiles = useMemo(() => {
+    const pool = onlineDevices.length > 0 ? onlineDevices : devices;
+    // Prefer named devices first so the horizontal shelf looks super crisp
+    return [...pool]
+      .sort((a, b) => {
+        const aNamed = a.hostname ? 1 : 0;
+        const bNamed = b.hostname ? 1 : 0;
+        if (aNamed !== bNamed) return bNamed - aNamed;
+        return (a.hostname ?? a.mac).localeCompare(b.hostname ?? b.mac);
+      })
+      .slice(0, 8);
+  }, [onlineDevices, devices]);
+
+  const zoneCounts = useMemo(() => {
+    const counts = new Map<string, { online: number; total: number }>();
+    for (const z of ZONE_ORDER) {
+      counts.set(z, { online: 0, total: 0 });
     }
-    const vlanCounts = Array.from(byVlan.entries()).sort((a, b) => b[1] - a[1]);
-    return {
-      onlineCount: online.length,
-      staleCount: stale,
-      vlanCounts,
-      preview: [...online, ...devices.filter((d) => d.status !== "online")].slice(0, 6),
-    };
+    for (const d of devices) {
+      const lbl = d.iface_label || "Other";
+      const cur = counts.get(lbl) ?? { online: 0, total: 0 };
+      cur.total += 1;
+      if (d.status === "online") cur.online += 1;
+      counts.set(lbl, cur);
+    }
+    return Array.from(counts.entries()).filter(
+      ([label, c]) => ZONE_ORDER.includes(label) || c.total > 0,
+    );
   }, [devices]);
 
-  const rxParts = formatBpsParts(wanIface?.rx_bps ?? 0);
-  const txParts = formatBpsParts(wanIface?.tx_bps ?? 0);
-
-  // System metrics
-  const cores = hello?.cpu_cores ?? 4;
-  const cpuTotal = system?.cpu_total_pct ?? 0;
-  const cpuUser = system?.cpu_user_pct ?? 0;
-  const cpuSys = system?.cpu_sys_pct ?? 0;
-  const cpuIntr = system?.cpu_intr_pct ?? 0;
-  const cpuNice = system?.cpu_nice_pct ?? 0;
-
-  const memTotal = system?.mem_total_bytes ?? hello?.total_mem_bytes ?? 0;
-  const memUsed = system?.mem_used_bytes ?? 0;
-  const memActive = system?.mem_active_bytes ?? 0;
-  const memWired = system?.mem_wired_bytes ?? 0;
-  const memInactive = system?.mem_inactive_bytes ?? 0;
-  const memFree = system?.mem_free_bytes ?? 0;
-  const memPct = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
-
-  const load1 = system?.load_1m ?? 0;
-  const load5 = system?.load_5m ?? 0;
-  const load15 = system?.load_15m ?? 0;
-  const loadPerCore = load1 / Math.max(cores, 1);
-  const loadRatio = Math.min(loadPerCore * 100, 100);
-  const loadTone = loadPerCore > 0.85 ? "bad" : loadPerCore > 0.5 ? "warn" : "ok";
-  const loadLabel = loadPerCore > 0.85 ? "High" : loadPerCore > 0.5 ? "Moderate" : "Nominal";
-
-  const cpuModelShort = hello?.cpu_model
-    ? hello.cpu_model.replace(/\(R\)|\(TM\)|CPU/gi, "").replace(/\s+/g, " ").trim()
-    : "OPNsense Gateway";
+  const upIfacesCount = interfaces.filter((i) => i.link_up).length;
+  const upGatewaysCount = gateways.filter((g) => g.status === "up").length;
+  const wanSessionTotal = wanIface
+    ? wanIface.rx_bytes_total + wanIface.tx_bytes_total
+    : 0;
+  const activeSessionTotal = activeChartIface
+    ? activeChartIface.rx_bytes_total + activeChartIface.tx_bytes_total
+    : 0;
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* ==================== UNIFI GATEWAY / WAN HERO CARD ==================== */}
-      <section className="ui-panel ui-panel-glass overflow-hidden">
-        <div className="grid grid-cols-1 divide-y divide-[var(--u5-hairline)] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-          {/* Left Gateway Identity & Live WAN Readout */}
-          <div className="flex flex-col justify-between gap-4 p-4 sm:p-5 lg:col-span-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <GatewayChassisIcon />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h1 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--u5-ink)]">
-                      OPNsense
-                    </h1>
-                    <span className="u5-badge u5-mono bg-[var(--u5-blue-soft)] text-[var(--u5-blue)]">
-                      {cpuModelShort}
-                    </span>
-                  </div>
-                  <div className="u5-mono mt-0.5 truncate text-[11px] text-[var(--u5-ink-3)]">
-                    {hello ? `${hello.hostname} · ${hello.os_version}` : "Waiting for agent…"}
-                  </div>
-                </div>
-              </div>
+    <div className="grid min-h-0 flex-1 grid-cols-1 bg-[var(--u5-canvas)] md:overflow-hidden lg:grid-cols-[304px_minmax(0,1fr)] xl:grid-cols-[324px_minmax(0,1fr)]">
+      {/* ==================== LEFT GATEWAY INSPECTOR PANEL (~304px / 324px) ==================== */}
+      <aside className="u5-sticky-rail u5-pane-scroll flex min-h-0 flex-col justify-start gap-4 border-b border-[var(--u5-hairline)] bg-[var(--u5-canvas)] px-5 py-4 lg:border-r lg:border-b-0">
+        {/* Top 3D N150 Hardware Chassis + Uptime */}
+        <section className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
+            className="group flex flex-col items-center gap-1 pt-0.5 text-center cursor-pointer"
+            title="Inspect OPNsense interfaces & hardware"
+          >
+            <div className="flex h-[122px] w-full items-center justify-center">
+              <N150Chassis size={212} leads ports={chassisPorts} />
             </div>
+            <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+              Up {formatUptimeCompact(system?.uptime_secs ?? 0)}
+            </span>
+          </button>
 
-            {/* Live WAN Speeds */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-[var(--u5-r-sm)] border border-[var(--u5-hairline)] bg-[var(--u5-subtle)]/55 px-3 py-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--u5-ink-2)]">
-                  <ArrowDown size={13} className="text-[var(--rate-down)]" />
-                  <span>WAN Download</span>
-                </div>
-                <div className="u5-mono mt-1 flex items-baseline gap-1">
-                  <span className="text-[22px] font-semibold leading-none tracking-tight text-[var(--u5-ink)]">
-                    {rxParts.value}
-                  </span>
-                  <span className="text-[11px] font-medium text-[var(--u5-ink-3)]">
-                    {rxParts.unit}
-                  </span>
-                </div>
-                {wanIface && (
-                  <div className="u5-mono mt-1 text-[10px] text-[var(--u5-ink-3)]">
-                    {formatPps(wanIface.rx_pps)} · {formatBytes(wanIface.rx_bytes_total)}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-[var(--u5-r-sm)] border border-[var(--u5-hairline)] bg-[var(--u5-subtle)]/55 px-3 py-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--u5-ink-2)]">
-                  <ArrowUp size={13} className="text-[var(--rate-up)]" />
-                  <span>WAN Upload</span>
-                </div>
-                <div className="u5-mono mt-1 flex items-baseline gap-1">
-                  <span className="text-[22px] font-semibold leading-none tracking-tight text-[var(--u5-ink)]">
-                    {txParts.value}
-                  </span>
-                  <span className="text-[11px] font-medium text-[var(--u5-ink-3)]">
-                    {txParts.unit}
-                  </span>
-                </div>
-                {wanIface && (
-                  <div className="u5-mono mt-1 text-[10px] text-[var(--u5-ink-3)]">
-                    {formatPps(wanIface.tx_pps)} · {formatBytes(wanIface.tx_bytes_total)}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* WAN Link Metadata Row */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--u5-hairline)] pt-3 text-[12px]">
-              <div className="flex items-center gap-2">
-                <StatusDot tone={wanIface?.link_up ? "ok" : "bad"} size="xs" />
-                <span className="font-medium text-[var(--u5-ink)]">
-                  {wanIface ? `${wanIface.label} (${wanIface.iface})` : "WAN"}
-                </span>
-              </div>
-              <span className="u5-mono inline-flex items-center gap-1 text-[11px] text-[var(--u5-ink-3)]">
-                <Clock size={12} />
-                Uptime {formatUptime(system?.uptime_secs ?? 0)}
-              </span>
-            </div>
-          </div>
-
-          {/* Right Live Dual-Area WAN Chart */}
-          <div className="flex flex-col justify-between p-4 sm:p-5 lg:col-span-8">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <span className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
-                  WAN Live Throughput
-                </span>
-                <span className="u5-mono text-[11px] text-[var(--u5-ink-3)]">2m live</span>
-              </div>
-              <div className="u5-mono flex flex-wrap items-center gap-3 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 text-[var(--u5-ink-2)]">
-                  <span className="h-2 w-2 rounded-full bg-[var(--rate-down)]" />
-                  Peak ↓ <strong className="font-medium text-[var(--u5-ink)]">{formatBps(wanPeaks.rx)}</strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-[var(--u5-ink-2)]">
-                  <span className="h-2 w-2 rounded-full bg-[var(--rate-up)]" />
-                  Peak ↑ <strong className="font-medium text-[var(--u5-ink)]">{formatBps(wanPeaks.tx)}</strong>
-                </span>
-                {wanIface && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInterface(wanIface.iface)}
-                    className="font-sans text-[12px] font-medium text-[var(--u5-blue)] hover:underline"
-                  >
-                    History →
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <ThroughputChart data={wanSeries} height={192} includeSeconds />
-          </div>
-        </div>
-
-        {/* Gateway Health Pills Strip */}
-        {gateways.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--u5-hairline)] bg-[var(--u5-subtle)]/45 px-4 py-2.5 sm:px-5">
-            <div className="flex flex-wrap items-center gap-2">
-              {gateways.map((gw) => {
-                const tone =
-                  gw.status === "up" ? "ok" : gw.status === "degraded" ? "warn" : "bad";
-                return (
-                  <button
-                    key={`${gw.source}-${gw.name}`}
-                    type="button"
-                    onClick={onOpenGateways}
-                    className="inline-flex items-center gap-2 rounded-[var(--u5-r-sm)] border border-[var(--u5-hairline)] bg-[var(--u5-surface)] px-2.5 py-1.5 text-[12px] transition hover:border-[var(--u5-border-strong)] hover:bg-[var(--u5-hover)]"
-                  >
-                    <GatewayVendorIcon name={gw.name} source={gw.source} size={14} />
-                    <span className="font-medium text-[var(--u5-ink)]">{gw.name}</span>
-                    <StatusDot tone={tone} size="xs" />
-                    <span
-                      className="u5-mono text-[11px] font-medium"
-                      style={{
-                        color:
-                          gw.status === "down"
-                            ? "var(--u5-bad)"
-                            : gw.status === "degraded"
-                              ? "var(--u5-warn)"
-                              : "var(--u5-ink-2)",
-                      }}
-                    >
-                      {gw.status === "down" ? "Down" : formatRtt(gw.rtt_ms)}
-                    </span>
-                    {gw.loss_pct > 0 && (
-                      <span className="u5-mono text-[10px] font-semibold text-[var(--u5-warn)]">
-                        {gw.loss_pct.toFixed(0)}% loss
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+          {/* Compact 3-Slot Summary Pill Bar */}
+          <div className="u5-mono grid grid-cols-3 gap-1 rounded-[var(--u5-r-sm)] bg-[var(--u5-subtle)] px-2 py-1.5 text-center text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-2)]">
+            <button
+              type="button"
+              onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
+              className="transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
+            >
+              <span className="font-semibold text-[var(--u5-ink)]">
+                {upIfacesCount}/{interfaces.length}
+              </span>{" "}
+              ifaces
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDevices}
+              className="transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
+            >
+              <span className="font-semibold text-[var(--u5-ink)]">
+                {onlineDevices.length}
+              </span>{" "}
+              online
+            </button>
             <button
               type="button"
               onClick={onOpenGateways}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--u5-blue)] hover:underline"
+              className="transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
             >
-              <span>Gateways</span>
-              <ArrowRight size={13} />
+              <span className="font-semibold text-[var(--u5-ink)]">
+                {upGatewaysCount}/{gateways.length}
+              </span>{" "}
+              gw
             </button>
           </div>
-        )}
-      </section>
 
-      {/* ==================== SYSTEM HEALTH STRIP ==================== */}
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {/* CPU Usage */}
-        <div className="ui-panel flex flex-col justify-between gap-3 p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--u5-ink-2)]">
-              <Cpu size={14} className="text-[var(--u5-blue)]" />
-              <span>CPU</span>
-            </div>
-            <div className="u5-mono flex items-baseline gap-1.5">
-              <span className="text-[20px] font-semibold leading-none text-[var(--u5-ink)]">
-                {cpuTotal.toFixed(1)}%
-              </span>
-              <span className="text-[11px] text-[var(--u5-ink-3)]">{cores}c</span>
-            </div>
-          </div>
+          {/* Segmented Toggle: WAN | VPN */}
+          <SegmentedControl
+            ariaLabel="Gateway inspector view"
+            className="w-full [&>button]:flex-1"
+            value={sidebarTab}
+            onChange={setSidebarTab}
+            options={[
+              { id: "wan", label: "WAN" },
+              { id: "vpn", label: "VPN" },
+            ]}
+          />
 
-          <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--u5-subtle)]">
-            <div
-              style={{ width: `${Math.min(cpuUser, 100)}%`, backgroundColor: "var(--u5-blue)" }}
-              className="transition-all duration-300"
-              title={`User: ${cpuUser.toFixed(1)}%`}
-            />
-            <div
-              style={{ width: `${Math.min(cpuSys, 100)}%`, backgroundColor: "var(--u5-warn)" }}
-              className="transition-all duration-300"
-              title={`Sys: ${cpuSys.toFixed(1)}%`}
-            />
-            <div
-              style={{ width: `${Math.min(cpuIntr, 100)}%`, backgroundColor: "var(--u5-bad)" }}
-              className="transition-all duration-300"
-              title={`Intr: ${cpuIntr.toFixed(1)}%`}
-            />
-            <div
-              style={{ width: `${Math.min(cpuNice, 100)}%`, backgroundColor: "var(--u5-purple)" }}
-              className="transition-all duration-300"
-              title={`Nice: ${cpuNice.toFixed(1)}%`}
-            />
-          </div>
-
-          <div className="u5-mono flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--u5-ink-2)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-blue)]" />
-              User {cpuUser.toFixed(1)}%
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-warn)]" />
-              Sys {cpuSys.toFixed(1)}%
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-bad)]" />
-              Intr {cpuIntr.toFixed(1)}%
-            </span>
-          </div>
-        </div>
-
-        {/* Load Average & Uptime */}
-        <div className="ui-panel flex flex-col justify-between gap-3 p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--u5-ink-2)]">
-              <Gauge size={14} className="text-[var(--u5-ok)]" />
-              <span>Load Average</span>
-            </div>
-            <span
-              className="u5-badge"
-              style={{
-                backgroundColor:
-                  loadTone === "ok"
-                    ? "var(--u5-ok-soft)"
-                    : loadTone === "warn"
-                      ? "var(--u5-warn-soft)"
-                      : "var(--u5-bad-soft)",
-                color:
-                  loadTone === "ok"
-                    ? "var(--u5-ok)"
-                    : loadTone === "warn"
-                      ? "var(--u5-warn)"
-                      : "var(--u5-bad)",
-              }}
-            >
-              {loadLabel}
-            </span>
-          </div>
-
-          <div className="u5-mono grid grid-cols-3 gap-2">
-            {[
-              { label: "1m", val: load1 },
-              { label: "5m", val: load5 },
-              { label: "15m", val: load15 },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="rounded-[var(--u5-r-xs)] bg-[var(--u5-subtle)] px-2.5 py-1.5"
-              >
-                <div className="text-[10px] text-[var(--u5-ink-3)]">{item.label}</div>
-                <div className="text-[15px] font-semibold text-[var(--u5-ink)]">
-                  {item.val.toFixed(2)}
-                </div>
+          {/* Borderless Key-Value Details */}
+          {sidebarTab === "wan" ? (
+            <div className="flex flex-col text-[length:var(--u5-fs-sm)]">
+              <div className="flex items-center justify-between gap-3 py-[3px]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
+                  WAN IPv4
+                </span>
+                <span className="u5-mono truncate text-right font-medium text-[var(--u5-ink)]">
+                  {system?.wan_ipv4 || "—"}
+                </span>
               </div>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2.5 text-[11px] text-[var(--u5-ink-3)]">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--u5-subtle)]">
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${loadRatio}%`,
-                  backgroundColor:
-                    loadTone === "ok"
-                      ? "var(--u5-ok)"
-                      : loadTone === "warn"
-                        ? "var(--u5-warn)"
-                        : "var(--u5-bad)",
-                }}
-              />
+              <div className="flex items-center justify-between gap-3 py-[3px]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
+                  IPv6 prefix
+                </span>
+                <span className="u5-mono truncate text-right text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-ink)]">
+                  {system?.wan_ipv6_prefix || "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-[3px]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
+                  CPU / memory
+                </span>
+                <span className="u5-mono whitespace-nowrap font-medium text-[var(--u5-ink)]">
+                  {system ? `${system.cpu_total_pct.toFixed(1)}%` : "—"}{" "}
+                  <span className="text-[var(--u5-ink-3)]">·</span>{" "}
+                  {system
+                    ? formatMemGbPair(system.mem_used_bytes, system.mem_total_bytes)
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-[3px]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
+                  Load avg
+                </span>
+                <span className="u5-mono whitespace-nowrap font-medium text-[var(--u5-ink)]">
+                  {system
+                    ? `${system.load_1m.toFixed(2)} · ${system.load_5m.toFixed(2)} · ${system.load_15m.toFixed(2)}`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-[3px]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
+                  VPN tunnel
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenGateways}
+                  className="u5-mono truncate whitespace-nowrap font-medium text-[var(--u5-blue)] hover:underline cursor-pointer"
+                >
+                  {primaryVpnGw
+                    ? `${primaryVpnGw.name.replace(/_v[46]$/i, "")} · ${
+                        primaryVpnGw.status === "down"
+                          ? "Down"
+                          : formatRtt(primaryVpnGw.rtt_ms)
+                      }`
+                    : "—"}
+                </button>
+              </div>
             </div>
-            <span className="u5-mono shrink-0">Up {formatUptime(system?.uptime_secs ?? 0)}</span>
-          </div>
-        </div>
+          ) : (
+            <div className="flex flex-col text-[length:var(--u5-fs-sm)]">
+              {vpnInterfaces.length === 0 ? (
+                <div className="py-2 text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                  No WireGuard or Tailscale tunnels reported.
+                </div>
+              ) : (
+                vpnInterfaces.map((iface) => (
+                  <button
+                    key={iface.iface}
+                    type="button"
+                    onClick={() => onOpenInterface(iface.iface)}
+                    className="flex items-center justify-between gap-2 py-[3.5px] text-left transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--u5-ink-2)]">
+                      <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
+                      <span className="truncate font-medium text-[var(--u5-ink)]">
+                        {iface.label}
+                      </span>
+                      <span className="u5-mono text-[10px] text-[var(--u5-ink-3)]">
+                        {iface.iface}
+                      </span>
+                    </span>
+                    <span className="u5-mono shrink-0 text-[length:var(--u5-fs-xs)]">
+                      <span className="text-[var(--rate-up)]">
+                        ↑ {formatBps(iface.tx_bps)}
+                      </span>{" "}
+                      <span className="text-[var(--rate-down)]">
+                        ↓ {formatBps(iface.rx_bps)}
+                      </span>
+                    </span>
+                  </button>
+                ))
+              )}
+              {hello && (
+                <div className="mt-1 flex items-center justify-between gap-3 border-t border-[var(--u5-hairline)] pt-2 text-[length:var(--u5-fs-xs)]">
+                  <span className="text-[var(--u5-ink-3)]">System</span>
+                  <span className="u5-mono truncate text-[var(--u5-ink-2)]">
+                    {hello.os_version}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
-        {/* Memory */}
-        <div className="ui-panel flex flex-col justify-between gap-3 p-4">
+        {/* Subtle Hairline Divider -> WAN / ISP Section */}
+        <section className="flex flex-col gap-2 border-t border-[var(--u5-hairline)] pt-3.5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--u5-ink-2)]">
-              <MemoryStick size={14} className="text-[var(--u5-cyan)]" />
-              <span>Memory</span>
-            </div>
-            <div className="u5-mono flex items-baseline gap-1.5">
-              <span className="text-[20px] font-semibold leading-none text-[var(--u5-ink)]">
-                {memPct.toFixed(0)}%
-              </span>
-              <span className="text-[11px] text-[var(--u5-ink-3)]">
-                {formatBytes(memUsed)} / {formatBytes(memTotal)}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--u5-subtle)]">
-            <div
-              style={{
-                width: `${memTotal > 0 ? Math.min((memActive / memTotal) * 100, 100) : 0}%`,
-                backgroundColor: "var(--u5-cyan)",
-              }}
-              className="transition-all duration-300"
-              title={`Active: ${formatBytes(memActive)}`}
-            />
-            <div
-              style={{
-                width: `${memTotal > 0 ? Math.min((memWired / memTotal) * 100, 100) : 0}%`,
-                backgroundColor: "var(--u5-blue)",
-              }}
-              className="transition-all duration-300"
-              title={`Wired: ${formatBytes(memWired)}`}
-            />
-            <div
-              style={{
-                width: `${memTotal > 0 ? Math.min((memInactive / memTotal) * 100, 100) : 0}%`,
-                backgroundColor: "var(--u5-offline)",
-              }}
-              className="opacity-65 transition-all duration-300"
-              title={`Inactive: ${formatBytes(memInactive)}`}
-            />
-          </div>
-
-          <div className="u5-mono flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--u5-ink-2)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-cyan)]" />
-              Act {formatBytes(memActive)}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-blue)]" />
-              Wir {formatBytes(memWired)}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--u5-offline)] opacity-65" />
-              Inact {formatBytes(memInactive)}
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-[var(--u5-ink-3)]">
-              Free {formatBytes(memFree)}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* ==================== INTERFACES GRID + ACTIVE DEVICES ==================== */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Interface Throughput Tiles */}
-        <section className="flex flex-col gap-3 xl:col-span-8">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
-                Interfaces
-              </h2>
-              <span className="u5-badge u5-mono bg-[var(--u5-subtle)] text-[var(--u5-ink-2)]">
-                {interfaces.filter((i) => i.link_up).length}/{interfaces.length} up
+            <div className="flex items-center gap-1.5">
+              <Globe size={15} strokeWidth={1.8} className="shrink-0 text-[var(--u5-ink-2)]" />
+              <span className="text-[length:var(--u5-fs-sm)] font-semibold text-[var(--u5-ink)]">
+                WAN · {wanIface?.iface ?? "pppoe0"}
               </span>
             </div>
             <button
               type="button"
               onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--u5-blue)] hover:underline"
+              className="text-[length:var(--u5-fs-sm)] font-medium text-[var(--u5-blue)] hover:underline cursor-pointer"
             >
-              <span>All interfaces</span>
-              <ArrowRight size={13} />
+              Details
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {interfaces.map((iface) => {
-              const spark = ifaceSparklines.get(iface.iface);
+          <div className="flex flex-col text-[length:var(--u5-fs-sm)]">
+            <div className="flex items-center justify-between py-0.5">
+              <span className="text-[var(--u5-ink-2)]">Session traffic</span>
+              <span className="u5-mono font-medium text-[var(--u5-ink)]">
+                {formatGb(wanSessionTotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-0.5">
+              <span className="text-[var(--u5-ink-2)]">Live rate</span>
+              <span className="u5-mono inline-flex items-center gap-2 font-medium">
+                <span className="text-[var(--rate-up)]">
+                  ↑ {formatBps(wanIface?.tx_bps ?? 0)}
+                </span>
+                <span className="text-[var(--rate-down)]">
+                  ↓ {formatBps(wanIface?.rx_bps ?? 0)}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-0.5">
+              <span className="text-[var(--u5-ink-2)]">Peak bandwidth</span>
+              <span className="u5-mono text-[var(--u5-ink-2)]">
+                ↓ {formatBps(wanPeaks.rx)}
+              </span>
+            </div>
+          </div>
+
+          {/* 24-Segment Green Health Bar */}
+          <div className="flex flex-col gap-1.5 pt-0.5">
+            <div className="flex items-center justify-between text-[length:var(--u5-fs-xs)]">
+              <span className="text-[var(--u5-ink-2)]">
+                Line health{" "}
+                <span
+                  className="u5-mono font-semibold"
+                  style={{
+                    color:
+                      healthPct >= 95
+                        ? "var(--u5-ok)"
+                        : healthPct >= 75
+                          ? "var(--u5-warn)"
+                          : "var(--u5-bad)",
+                  }}
+                >
+                  {healthPct.toFixed(2)}%
+                </span>
+              </span>
+              <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                Loss {wanLossPct.toFixed(1)}%
+              </span>
+            </div>
+            <LineHealthBar segments={healthSegments} />
+          </div>
+
+          {/* Horizontal 5-Icon Latency Strip (Exact HomeLab OS VendorLatencyGrid) */}
+          {probeStrip.length > 0 && (
+            <div
+              className="grid gap-1 pt-1.5"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(5, probeStrip.length)}, minmax(0, 1fr))`,
+              }}
+              aria-label="Gateway and WAN probe latency"
+            >
+              {probeStrip.map((gw) => {
+                const isDown = gw.status === "down";
+                const msText = isDown
+                  ? "Down"
+                  : gw.rtt_ms < 10
+                    ? `${gw.rtt_ms.toFixed(1)}ms`
+                    : `${Math.round(gw.rtt_ms)}ms`;
+                const toneCls = isDown
+                  ? "text-[var(--u5-bad)]"
+                  : gw.status === "degraded" || gw.rtt_ms >= 180
+                    ? "text-[var(--u5-warn)]"
+                    : "text-[var(--u5-ok)]";
+                return (
+                  <button
+                    key={`${gw.source}-${gw.name}`}
+                    type="button"
+                    onClick={onOpenGateways}
+                    title={`${gw.name}${gw.target ? ` (${gw.target})` : ""}: ${isDown ? "Down" : `${gw.rtt_ms.toFixed(1)} ms · ${gw.loss_pct.toFixed(1)}% loss`}`}
+                    className="flex flex-col items-center justify-center gap-1 rounded-[var(--u5-r-xs)] py-0.5 transition-colors hover:bg-[var(--u5-hover)] cursor-pointer"
+                  >
+                    <div className="flex h-[18px] items-center justify-center">
+                      <GatewayVendorIcon name={gw.name} source={gw.source} size={16} />
+                    </div>
+                    <span
+                      className={`u5-mono text-[length:var(--u5-fs-xs)] font-medium leading-none ${toneCls}`}
+                    >
+                      {msText}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Bottom Left Compact 2-Col Routing / Gateways Grid (matches HomeLab OS Autopilot slot) */}
+        <section className="flex flex-col gap-2 border-t border-[var(--u5-hairline)] pt-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[length:var(--u5-fs-sm)] font-semibold text-[var(--u5-ink)]">
+              Gateways &amp; Probes
+            </span>
+            <button
+              type="button"
+              onClick={onOpenGateways}
+              className="text-[length:var(--u5-fs-sm)] text-[var(--u5-blue)] hover:underline cursor-pointer"
+            >
+              {upGatewaysCount === gateways.length && gateways.length > 0
+                ? "Healthy"
+                : `${upGatewaysCount}/${gateways.length} up`}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5">
+            {gateways.slice(0, 6).map((gw) => {
+              const tone =
+                gw.status === "up" ? "ok" : gw.status === "degraded" ? "warn" : "bad";
               return (
                 <button
-                  key={iface.iface}
+                  key={`${gw.source}-${gw.name}`}
                   type="button"
-                  onClick={() => onOpenInterface(iface.iface)}
-                  className="ui-panel flex flex-col gap-2.5 p-3.5 text-left transition hover:border-[var(--u5-border-strong)] hover:bg-[var(--u5-hover)]/60"
+                  onClick={onOpenGateways}
+                  className="-mx-1.5 flex h-7 min-w-0 items-center justify-between gap-1.5 rounded-[var(--u5-r-xs)] px-1.5 text-left text-[length:var(--u5-fs-sm)] font-medium text-[var(--u5-ink)] transition hover:bg-[var(--u5-hover)] cursor-pointer"
+                  title={`${gw.name} · ${gw.status === "down" ? "Down" : formatRtt(gw.rtt_ms)}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
-                      <span className="truncate text-[13px] font-semibold text-[var(--u5-ink)]">
-                        {iface.label}
-                      </span>
-                    </div>
-                    <span className="u5-mono text-[11px] text-[var(--u5-ink-3)]">
-                      {iface.iface}
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <StatusDot tone={tone} size="xs" />
+                    <span className="truncate text-[12px]">
+                      {gw.name.replace(/^WAN_/i, "WAN ").replace(/_/g, " ")}
                     </span>
-                  </div>
-
-                  <div className="flex items-end justify-between gap-2">
-                    <div className="u5-mono flex flex-col gap-0.5 text-[12px]">
-                      <span className="font-medium text-[var(--rate-down)]">
-                        ↓ {formatBps(iface.rx_bps)}
-                      </span>
-                      <span className="font-medium text-[var(--rate-up)]">
-                        ↑ {formatBps(iface.tx_bps)}
-                      </span>
-                    </div>
-                    <MiniSparkline
-                      values={spark?.rx ?? []}
-                      upValues={spark?.tx ?? []}
-                      width={76}
-                      height={26}
-                    />
-                  </div>
+                  </span>
                 </button>
               );
             })}
           </div>
         </section>
+      </aside>
 
-        {/* Active Devices Quick Summary */}
-        <section className="flex flex-col gap-3 xl:col-span-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
-                Client Devices
-              </h2>
-              <span className="u5-badge u5-mono bg-[var(--u5-ok-soft)] text-[var(--u5-ok)]">
-                {deviceSummary.onlineCount} online
+      {/* ==================== RIGHT MAIN CANVAS (Flat, Hairline Dividers, Zero Heavy Boxes) ==================== */}
+      <div className="u5-pane-scroll flex min-h-0 min-w-0 flex-col justify-start gap-6 bg-[var(--u5-canvas)] px-5 py-4 lg:gap-7 lg:px-7 lg:py-5">
+        {/* HERO: Live Internet Throughput Mirrored Vertical Bar Histogram */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
+                Live internet throughput
+              </span>
+              <span className="u5-mono text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-2)]">
+                Total{" "}
+                <strong className="font-medium text-[var(--u5-ink)]">
+                  {formatGb(activeSessionTotal)}
+                </strong>
+              </span>
+              <span className="u5-mono inline-flex items-center gap-3 text-[length:var(--u5-fs-sm)] font-medium">
+                <span className="text-[var(--rate-up)]">
+                  ↑ {formatBps(activeChartIface?.tx_bps ?? 0)}
+                </span>
+                <span className="text-[var(--rate-down)]">
+                  ↓ {formatBps(activeChartIface?.rx_bps ?? 0)}
+                </span>
               </span>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="u5-mono hidden whitespace-nowrap text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)] xl:inline">
+                Peak ↑ {formatBps(chartPeaks.tx)} / ↓ {formatBps(chartPeaks.rx)}
+              </span>
+
+              {/* Compact Interface Selector */}
+              {interfaces.length > 0 && (
+                <select
+                  aria-label="Select throughput interface"
+                  value={activeChartIface?.iface ?? "pppoe0"}
+                  onChange={(e) => onSelectIface(e.target.value)}
+                  className="u5-mono h-[28px] rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] px-2 text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-ink)] outline-none transition hover:border-[var(--u5-border-strong)] focus:border-[var(--u5-blue)] cursor-pointer"
+                >
+                  {interfaces.map((i) => (
+                    <option key={i.iface} value={i.iface}>
+                      {i.label} ({i.iface})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {/* Range Selector: 2m | 15m | 1h | 6h | 24h */}
+              <SegmentedControl
+                ariaLabel="Throughput time range"
+                options={RANGE_OPTIONS}
+                value={range}
+                onChange={onChangeRange}
+              />
+            </div>
+          </div>
+
+          <div className="u5-swap" aria-busy={historyLoading}>
+            <DualBarChart
+              data={chartSeries}
+              height={244}
+              includeSeconds={range === "2m"}
+            />
+          </div>
+        </section>
+
+        {/* MIDDLE SHELF: Active Clients Horizontal Visual Device Row */}
+        <section className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-ink-3)]">
+              Active clients ({onlineDevices.length})
+            </span>
             <button
               type="button"
               onClick={onOpenDevices}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--u5-blue)] hover:underline"
+              className="text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-blue)] hover:underline cursor-pointer"
             >
-              <span>View all</span>
-              <ArrowRight size={13} />
+              All {devices.length} clients ›
             </button>
           </div>
 
-          <div className="ui-panel flex flex-1 flex-col overflow-hidden">
-            {/* VLAN Distribution Strip */}
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--u5-hairline)] bg-[var(--u5-subtle)]/40 px-3.5 py-2.5">
-              {deviceSummary.vlanCounts.length === 0 ? (
-                <span className="text-[12px] text-[var(--u5-ink-3)]">No devices discovered yet</span>
-              ) : (
-                deviceSummary.vlanCounts.map(([label, count]) => (
+          {activeClientTiles.length === 0 ? (
+            <div className="py-4 text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
+              Discovering active clients…
+            </div>
+          ) : (
+            <div className="u5-active-strip">
+              {activeClientTiles.map((dev) => {
+                const displayName = middleEllipsis(friendlyHostname(dev.hostname), 15);
+                const subLabel = dev.ipv4s[0]
+                  ? `${dev.iface_label} · ${dev.ipv4s[0].replace(/^192\.168\./, ".")}`
+                  : dev.iface_label;
+                return (
                   <button
-                    key={label}
+                    key={dev.mac}
                     type="button"
-                    onClick={onOpenDevices}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--u5-r-xs)] border border-[var(--u5-hairline)] bg-[var(--u5-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--u5-ink-2)] transition hover:border-[var(--u5-border-strong)] hover:text-[var(--u5-ink)]"
+                    onClick={() => onSelectDevice(dev)}
+                    className="group flex min-w-0 flex-col items-center gap-1 text-center cursor-pointer"
+                    title={`${dev.hostname ?? dev.mac} (${dev.iface_label} · ${dev.ipv4s[0] ?? dev.mac})`}
                   >
-                    <span>{label}</span>
-                    <span className="u5-mono font-semibold text-[var(--u5-ink)]">{count}</span>
+                    <div className="flex h-11 w-11 items-center justify-center rounded-[var(--u5-r-ctrl)] bg-[var(--u5-subtle)] p-1.5 transition-transform group-hover:scale-105">
+                      <HardwareGlyph
+                        kind={inferDeviceKind(dev)}
+                        size="sm"
+                        dim={dev.status !== "online"}
+                      />
+                    </div>
+                    <span className="max-w-full truncate text-[length:var(--u5-fs-sm)] text-[var(--u5-ink)]">
+                      {displayName}
+                    </span>
+                    <span className="u5-mono max-w-full truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                      {subLabel}
+                    </span>
                   </button>
-                ))
-              )}
-              {deviceSummary.staleCount > 0 && (
-                <span className="u5-mono ml-auto text-[11px] text-[var(--u5-ink-3)]">
-                  {deviceSummary.staleCount} stale
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* BOTTOM 2-COLUMN FLAT SUMMARY (Hairline Divider, Zero Heavy Box Borders) */}
+        <section className="grid grid-cols-1 items-start gap-x-8 gap-y-6 border-t border-[var(--u5-hairline)] pt-4 lg:grid-cols-12">
+          {/* Left Column: Interfaces & Links */}
+          <div className="flex min-w-0 flex-col gap-2 lg:col-span-7">
+            <div className="flex min-h-7 items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
+                  Interfaces &amp; links
                 </span>
-              )}
+                <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                  {upIfacesCount}/{interfaces.length} up
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
+                className="text-[length:var(--u5-fs-sm)] text-[var(--u5-blue)] hover:underline cursor-pointer"
+              >
+                All interfaces
+              </button>
             </div>
 
-            {/* Preview Device Rows */}
-            <div className="divide-y divide-[var(--u5-hairline)]">
-              {deviceSummary.preview.map((dev) => (
+            <div className="overflow-x-auto">
+              <table className="u5-table">
+                <thead>
+                  <tr>
+                    <th>Interface</th>
+                    <th>Activity</th>
+                    <th className="text-right">Live rate</th>
+                    <th className="text-right">Link</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {interfaces.map((iface) => {
+                    const spark = ifaceSparklines.get(iface.iface);
+                    return (
+                      <tr
+                        key={iface.iface}
+                        onClick={() => onOpenInterface(iface.iface)}
+                        className="clickable"
+                      >
+                        <td className="!py-2">
+                          <div className="flex items-center gap-2">
+                            <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
+                            <span className="font-medium text-[var(--u5-ink)]">
+                              {iface.label}
+                            </span>
+                            <span className="u5-mono text-[11px] text-[var(--u5-ink-3)]">
+                              {iface.iface}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="!py-2">
+                          <MiniSparkline
+                            values={spark?.rx ?? []}
+                            upValues={spark?.tx ?? []}
+                            width={68}
+                            height={20}
+                          />
+                        </td>
+                        <td className="u5-mono !py-2 text-right whitespace-nowrap">
+                          <span className="text-[var(--rate-up)]">
+                            ↑ {formatBps(iface.tx_bps)}
+                          </span>
+                          <span className="ml-2 text-[var(--rate-down)]">
+                            ↓ {formatBps(iface.rx_bps)}
+                          </span>
+                        </td>
+                        <td className="u5-mono !py-2 text-right">
+                          <span
+                            className={
+                              iface.link_up
+                                ? "font-medium text-[var(--u5-ok)]"
+                                : "font-medium text-[var(--u5-bad)]"
+                            }
+                          >
+                            {iface.link_up ? "Up" : "Down"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Right Column: Subnets / Zones & Gateways (Exact HomeLab OS Zones Typography) */}
+          <div className="flex min-w-0 flex-col gap-5 lg:col-span-5">
+            {/* Zones Big Tabular Counts */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex min-h-7 items-center justify-between gap-2">
+                <span className="text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
+                  Zones &amp; subnets
+                </span>
                 <button
-                  key={dev.mac}
                   type="button"
-                  onClick={() => onSelectDevice(dev)}
-                  className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[var(--u5-hover)]"
+                  onClick={onOpenDevices}
+                  className="text-[length:var(--u5-fs-sm)] text-[var(--u5-blue)] hover:underline cursor-pointer"
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <DeviceVendorBadge
-                      hostname={dev.hostname}
-                      vendor={dev.vendor}
-                      ifaceLabel={dev.iface_label}
-                      online={dev.status === "online"}
-                      size="sm"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[12px] font-medium text-[var(--u5-ink)]">
-                          {dev.hostname ?? "Unknown host"}
-                        </span>
-                        <StatusDot tone={dev.status === "online" ? "ok" : "offline"} size="xs" />
-                      </div>
-                      <div className="u5-mono truncate text-[11px] text-[var(--u5-ink-3)]">
-                        {dev.ipv4s[0] ?? dev.mac}
-                      </div>
-                    </div>
-                  </div>
-                  <VlanPill label={dev.iface_label} />
+                  View clients
                 </button>
-              ))}
+              </div>
+
+              <div className="grid grid-cols-3 gap-x-4 gap-y-3 pt-0.5 sm:grid-cols-5 lg:grid-cols-3">
+                {zoneCounts.slice(0, 6).map(([zone, counts]) => {
+                  const toneCls =
+                    zone === "IoT"
+                      ? "text-[var(--u5-blue)]"
+                      : zone === "NAS"
+                        ? "text-[var(--u5-cyan)]"
+                        : zone === "PRXMX"
+                          ? "text-[var(--u5-ok)]"
+                          : "text-[var(--u5-ink)]";
+                  return (
+                    <button
+                      key={zone}
+                      type="button"
+                      onClick={onOpenDevices}
+                      className="min-w-0 text-left transition-opacity hover:opacity-80 cursor-pointer"
+                    >
+                      <div className="truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                        {zone}
+                      </div>
+                      <div
+                        className={`u5-mono mt-0.5 text-[18px] font-semibold leading-tight ${toneCls}`}
+                      >
+                        {counts.online}
+                        {counts.total > counts.online && (
+                          <span className="ml-1 text-[11px] font-normal text-[var(--u5-ink-3)]">
+                            /{counts.total}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="u5-mono truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                {hello ? `${hello.cpu_model} · ${hello.cpu_cores} cores` : "OPNsense Firewall"}
+              </div>
+            </div>
+
+            {/* VPN & WAN Gateways Flat Summary */}
+            <div className="flex flex-col gap-2 border-t border-[var(--u5-hairline)] pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
+                  Gateways &amp; VPN
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenGateways}
+                  className="text-[length:var(--u5-fs-sm)] text-[var(--u5-blue)] hover:underline cursor-pointer"
+                >
+                  All gateways
+                </button>
+              </div>
+
+              <div className="flex flex-col divide-y divide-[var(--u5-hairline)]">
+                {gateways.map((gw) => {
+                  const isDown = gw.status === "down";
+                  const tone = isDown ? "bad" : gw.status === "degraded" ? "warn" : "ok";
+                  return (
+                    <button
+                      key={`${gw.source}-${gw.name}`}
+                      type="button"
+                      onClick={onOpenGateways}
+                      className="flex items-center justify-between gap-3 py-2 text-left transition-colors hover:bg-[var(--u5-hover)]/60 cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <GatewayVendorIcon name={gw.name} source={gw.source} size={15} />
+                        <div className="min-w-0">
+                          <div className="truncate text-[length:var(--u5-fs-sm)] font-medium text-[var(--u5-ink)]">
+                            {gw.name}
+                          </div>
+                          <div className="u5-mono truncate text-[10px] text-[var(--u5-ink-3)]">
+                            {gw.source === "dpinger"
+                              ? "dpinger"
+                              : gw.target ?? "TCP probe"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="u5-mono flex shrink-0 items-center gap-2.5 text-right">
+                        <span
+                          className="text-[length:var(--u5-fs-sm)] font-medium"
+                          style={{
+                            color: isDown
+                              ? "var(--u5-bad)"
+                              : gw.status === "degraded"
+                                ? "var(--u5-warn)"
+                                : "var(--u5-ink)",
+                          }}
+                        >
+                          {isDown ? "Down" : formatRtt(gw.rtt_ms)}
+                        </span>
+                        <StatusDot tone={tone} size="xs" />
+                      </div>
+                    </button>
+                  );
+                })}
+                {gateways.length === 0 && (
+                  <div className="flex items-center gap-2 py-3 text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                    <Shield size={13} />
+                    <span>Waiting for gateway monitors…</span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </section>
