@@ -1,0 +1,8 @@
+/target
+/web/node_modules
+/web/dist
+/.cross
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
