@@ -19,7 +19,7 @@ load_rc_config "${name}"
 : ${opnsense_os_agent_log:="/var/log/opnsense-os-agent.log"}
 
 pidfile="/var/run/${name}.pid"
-procname="${opnsense_os_agent_bin}"
+procname="/usr/sbin/daemon"
 command="/usr/sbin/daemon"
 command_args="-f -r -R 3 -P ${pidfile} -o ${opnsense_os_agent_log} -t ${name} ${opnsense_os_agent_bin}"
 
