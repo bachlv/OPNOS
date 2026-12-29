@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -49,35 +50,68 @@ impl Database {
              );",
         )?;
 
-        Ok(Self {
+        let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+        };
+        match db.wal_checkpoint_truncate() {
+            Ok((busy, log, ckpt)) => {
+                tracing::debug!(
+                    busy,
+                    log_frames = log,
+                    checkpointed_frames = ckpt,
+                    "completed startup WAL checkpoint"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "startup WAL checkpoint failed");
+            }
+        }
+        Ok(db)
+    }
+
+    pub fn wal_checkpoint_truncate(&self) -> Result<(i64, i64, i64), rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
     }
 
     pub fn insert_rollup(&self, point: &HistoryPoint) -> Result<(), rusqlite::Error> {
-        let interfaces_json =
-            serde_json::to_string(&point.interfaces).unwrap_or_else(|_| "[]".to_string());
-        let gateways_json =
-            serde_json::to_string(&point.gateways).unwrap_or_else(|_| "[]".to_string());
+        self.insert_rollups_batch(std::slice::from_ref(point))
+    }
 
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute(
-            "INSERT OR REPLACE INTO rollups (
-                ts_unix_ms, cpu_total_pct, cpu_user_pct, cpu_sys_pct, cpu_intr_pct,
-                mem_used_bytes, load_1m, interfaces_json, gateways_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                point.ts_unix_ms,
-                point.cpu_total_pct,
-                point.cpu_user_pct,
-                point.cpu_sys_pct,
-                point.cpu_intr_pct,
-                point.mem_used_bytes as i64,
-                point.load_1m,
-                interfaces_json,
-                gateways_json,
-            ],
-        )?;
+    pub fn insert_rollups_batch(&self, points: &[HistoryPoint]) -> Result<(), rusqlite::Error> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO rollups (
+                    ts_unix_ms, cpu_total_pct, cpu_user_pct, cpu_sys_pct, cpu_intr_pct,
+                    mem_used_bytes, load_1m, interfaces_json, gateways_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for point in points {
+                let interfaces_json =
+                    serde_json::to_string(&point.interfaces).unwrap_or_else(|_| "[]".to_string());
+                let gateways_json =
+                    serde_json::to_string(&point.gateways).unwrap_or_else(|_| "[]".to_string());
+                stmt.execute(params![
+                    point.ts_unix_ms,
+                    point.cpu_total_pct,
+                    point.cpu_user_pct,
+                    point.cpu_sys_pct,
+                    point.cpu_intr_pct,
+                    point.mem_used_bytes as i64,
+                    point.load_1m,
+                    interfaces_json,
+                    gateways_json,
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -125,23 +159,50 @@ impl Database {
         Ok(out)
     }
 
-    pub fn replace_devices(
+    pub fn sync_devices(
         &self,
         ts_unix_ms: i64,
         devices: &[DeviceInfo],
     ) -> Result<(), rusqlite::Error> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM devices", [])?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO devices (mac, updated_at_ms, device_json) VALUES (?1, ?2, ?3)",
+
+        let incoming_macs: HashSet<&str> = devices.iter().map(|d| d.mac.as_str()).collect();
+        let stale_macs: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT mac FROM devices")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut stale = Vec::new();
+            for row in rows {
+                let mac = row?;
+                if !incoming_macs.contains(mac.as_str()) {
+                    stale.push(mac);
+                }
+            }
+            stale
+        };
+
+        if !stale_macs.is_empty() {
+            let mut del_stmt = tx.prepare("DELETE FROM devices WHERE mac = ?1")?;
+            for mac in &stale_macs {
+                del_stmt.execute(params![mac])?;
+            }
+        }
+
+        if !devices.is_empty() {
+            let mut upsert_stmt = tx.prepare(
+                "INSERT INTO devices (mac, updated_at_ms, device_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(mac) DO UPDATE SET
+                     updated_at_ms = excluded.updated_at_ms,
+                     device_json = excluded.device_json
+                 WHERE devices.device_json != excluded.device_json",
             )?;
             for dev in devices {
                 let json = serde_json::to_string(dev).unwrap_or_else(|_| "{}".to_string());
-                stmt.execute(params![dev.mac, ts_unix_ms, json])?;
+                upsert_stmt.execute(params![dev.mac, ts_unix_ms, json])?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -219,10 +280,47 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_devices_replace_and_load() {
+    fn sqlite_insert_rollups_batch_and_dedup() {
         let db = Database::open(":memory:").unwrap();
-        let devs = vec![DeviceInfo {
-            mac: "aa:bb:cc:dd:ee:ff".into(),
+
+        let make_point = |ts: i64, cpu: f64| HistoryPoint {
+            ts_unix_ms: ts,
+            cpu_total_pct: cpu,
+            cpu_user_pct: cpu * 0.5,
+            cpu_sys_pct: cpu * 0.3,
+            cpu_intr_pct: cpu * 0.2,
+            mem_used_bytes: 1_000_000,
+            load_1m: 0.25,
+            interfaces: vec![],
+            gateways: vec![],
+        };
+
+        // Empty batch is a no-op
+        db.insert_rollups_batch(&[]).unwrap();
+        assert!(db.query_rollups(0).unwrap().is_empty());
+
+        // Batch insert multiple rollups in one transaction
+        let batch = vec![
+            make_point(10_000, 10.0),
+            make_point(20_000, 20.0),
+            make_point(30_000, 30.0),
+            make_point(20_000, 25.0), // replaces 20_000
+        ];
+        db.insert_rollups_batch(&batch).unwrap();
+
+        let loaded = db.query_rollups(0).unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].ts_unix_ms, 10_000);
+        assert_eq!(loaded[1].ts_unix_ms, 20_000);
+        assert_eq!(loaded[1].cpu_total_pct, 25.0);
+        assert_eq!(loaded[2].ts_unix_ms, 30_000);
+    }
+
+    #[test]
+    fn sqlite_devices_sync_upsert_and_remove_stale() {
+        let db = Database::open(":memory:").unwrap();
+        let dev_a = DeviceInfo {
+            mac: "aa:bb:cc:dd:ee:01".into(),
             ipv4s: vec!["192.168.10.5".into()],
             ipv6s: vec![],
             hostname: Some("server1".into()),
@@ -231,10 +329,112 @@ mod tests {
             iface_label: "LAN".into(),
             lease_expiry_unix: Some(1_800_000_000),
             status: DeviceStatus::Online,
-        }];
-        db.replace_devices(1_700_000_000_000, &devs).unwrap();
+        };
+        let dev_b = DeviceInfo {
+            mac: "aa:bb:cc:dd:ee:02".into(),
+            ipv4s: vec!["192.168.10.6".into()],
+            ipv6s: vec![],
+            hostname: Some("nas".into()),
+            vendor: Some("Supermicro".into()),
+            iface: "igc0".into(),
+            iface_label: "LAN".into(),
+            lease_expiry_unix: None,
+            status: DeviceStatus::Online,
+        };
+
+        // Initial insert of A and B
+        db.sync_devices(1_700_000_000_000, &[dev_a.clone(), dev_b.clone()])
+            .unwrap();
         let (ts, loaded) = db.load_devices().unwrap();
         assert_eq!(ts, Some(1_700_000_000_000));
-        assert_eq!(loaded, devs);
+        assert_eq!(loaded, vec![dev_a.clone(), dev_b.clone()]);
+
+        // Sync with A unchanged, B removed, C added, and verify A's updated_at_ms was untouched
+        let dev_c = DeviceInfo {
+            mac: "aa:bb:cc:dd:ee:03".into(),
+            ipv4s: vec!["192.168.10.7".into()],
+            ipv6s: vec![],
+            hostname: Some("ap1".into()),
+            vendor: Some("Ubiquiti".into()),
+            iface: "igc0".into(),
+            iface_label: "LAN".into(),
+            lease_expiry_unix: None,
+            status: DeviceStatus::Online,
+        };
+        db.sync_devices(1_700_000_060_000, &[dev_a.clone(), dev_c.clone()])
+            .unwrap();
+
+        let (ts2, loaded2) = db.load_devices().unwrap();
+        assert_eq!(ts2, Some(1_700_000_060_000));
+        assert_eq!(loaded2, vec![dev_a.clone(), dev_c.clone()]);
+
+        // Verify A kept its original updated_at_ms (row not rewritten) while C got the new timestamp
+        {
+            let conn = db.conn.lock().unwrap();
+            let ts_a: i64 = conn
+                .query_row(
+                    "SELECT updated_at_ms FROM devices WHERE mac = ?1",
+                    params![dev_a.mac],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let ts_c: i64 = conn
+                .query_row(
+                    "SELECT updated_at_ms FROM devices WHERE mac = ?1",
+                    params![dev_c.mac],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(ts_a, 1_700_000_000_000);
+            assert_eq!(ts_c, 1_700_000_060_000);
+        }
+
+        // Update A's hostname via ON CONFLICT DO UPDATE
+        let mut dev_a_updated = dev_a.clone();
+        dev_a_updated.hostname = Some("server1-renamed".into());
+        db.sync_devices(1_700_000_120_000, &[dev_a_updated.clone(), dev_c.clone()])
+            .unwrap();
+
+        let (ts3, loaded3) = db.load_devices().unwrap();
+        assert_eq!(ts3, Some(1_700_000_120_000));
+        assert_eq!(loaded3, vec![dev_a_updated, dev_c]);
+    }
+
+    #[test]
+    fn sqlite_wal_checkpoint_truncate_compacts_wal_file() {
+        let db_path = std::env::temp_dir().join(format!(
+            "opnsense_wal_ckpt_{}.db",
+            std::process::id()
+        ));
+        let wal_path = format!("{}-wal", db_path.display());
+        let shm_path = format!("{}-shm", db_path.display());
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&shm_path);
+
+        let db = Database::open(db_path.to_str().unwrap()).unwrap();
+        let point = HistoryPoint {
+            ts_unix_ms: 1_700_000_000_000,
+            cpu_total_pct: 15.0,
+            cpu_user_pct: 10.0,
+            cpu_sys_pct: 5.0,
+            cpu_intr_pct: 0.0,
+            mem_used_bytes: 2_000_000_000,
+            load_1m: 0.5,
+            interfaces: vec![],
+            gateways: vec![],
+        };
+        db.insert_rollups_batch(&[point]).unwrap();
+
+        let (busy, _, _) = db.wal_checkpoint_truncate().unwrap();
+        assert_eq!(busy, 0);
+        if let Ok(meta) = std::fs::metadata(&wal_path) {
+            assert_eq!(meta.len(), 0, "WAL file should be truncated to 0 bytes");
+        }
+
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&shm_path);
     }
 }

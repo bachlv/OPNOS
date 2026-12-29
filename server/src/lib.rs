@@ -22,16 +22,24 @@ use tracing::{info, warn};
 use crate::db::Database;
 use crate::state::{now_unix_ms, AppState};
 
+pub const DEFAULT_DB_FLUSH_INTERVAL_SECS: u64 = 300;
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub listen_addr: String,
     pub db_path: String,
     pub agent_token: String,
     pub web_dir: String,
+    pub db_flush_interval_secs: u64,
 }
 
 impl ServerConfig {
     pub fn from_env() -> Self {
+        let db_flush_interval_secs = std::env::var("DB_FLUSH_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_DB_FLUSH_INTERVAL_SECS);
         Self {
             listen_addr: std::env::var("LISTEN_ADDR")
                 .unwrap_or_else(|_| "0.0.0.0:8090".to_string()),
@@ -39,6 +47,7 @@ impl ServerConfig {
                 .unwrap_or_else(|_| "/data/opnsense-os.db".to_string()),
             agent_token: std::env::var("AGENT_TOKEN").unwrap_or_default(),
             web_dir: std::env::var("WEB_DIR").unwrap_or_else(|_| "./web/dist".to_string()),
+            db_flush_interval_secs,
         }
     }
 }

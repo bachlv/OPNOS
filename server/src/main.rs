@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use opnsense_server::{build_router, create_state, ServerConfig};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -17,7 +20,28 @@ async fn main() {
     }
 
     let state = create_state(&config).expect("failed to initialize SQLite database");
-    let app = build_router(state, &config.web_dir);
+    let app = build_router(state.clone(), &config.web_dir);
+
+    let (flush_stop_tx, mut flush_stop_rx) = watch::channel(false);
+    let flush_interval = Duration::from_secs(config.db_flush_interval_secs.max(1));
+    let flush_state = state.clone();
+    let flush_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(flush_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    flush_state.flush_to_db().await;
+                }
+                res = flush_stop_rx.changed() => {
+                    if res.is_err() || *flush_stop_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 
     let listener = TcpListener::bind(&config.listen_addr)
         .await
@@ -26,6 +50,7 @@ async fn main() {
         listen = %config.listen_addr,
         db = %config.db_path,
         web_dir = %config.web_dir,
+        db_flush_interval_secs = config.db_flush_interval_secs,
         "opnsense-server listening"
     );
 
@@ -33,6 +58,17 @@ async fn main() {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server exited with error");
+
+    let _ = flush_stop_tx.send(true);
+    let _ = flush_task.await;
+
+    state.finalize_rollup_bucket().await;
+    let stats = state.flush_to_db().await;
+    info!(
+        rollups_flushed = stats.rollups_flushed,
+        devices_synced = stats.devices_synced,
+        "final SQLite flush complete; exiting"
+    );
 }
 
 async fn shutdown_signal() {

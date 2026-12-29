@@ -29,6 +29,7 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
         db_path: db_path.to_str().unwrap().to_string(),
         agent_token: token.clone(),
         web_dir: "./web/dist".to_string(),
+        db_flush_interval_secs: 300,
     };
 
     let state = create_state(&server_cfg).unwrap();
@@ -161,6 +162,39 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     .unwrap();
     assert_eq!(history.range, "2m");
     assert!(!history.points.is_empty());
+
+    // Verify /api/history?range=6h and 24h return buffered pending rollups BEFORE flush
+    let hist6_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/history?range=6h")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let history_6h: HistoryResponse = serde_json::from_slice(
+        &hist6_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(history_6h.range, "6h");
+    assert!(
+        !history_6h.points.is_empty(),
+        "6h history must include unflushed pending rollups"
+    );
+    assert!(
+        state.db.query_rollups(0).unwrap().is_empty(),
+        "rollups should still be buffered in RAM prior to flush"
+    );
+
+    // Flush to DB and verify pending_rollups drained and devices persisted
+    let flush_stats = state.flush_to_db().await;
+    assert!(flush_stats.rollups_flushed >= 1);
+    assert!(flush_stats.devices_synced);
+    assert!(state.inner.read().await.pending_rollups.is_empty());
+    assert!(!state.db.query_rollups(0).unwrap().is_empty());
+    assert!(!state.db.load_devices().unwrap().1.is_empty());
 
     let dev_resp = app
         .clone()
