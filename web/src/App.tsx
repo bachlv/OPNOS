@@ -1,63 +1,135 @@
-import { useEffect, useState } from "react";
-import { DevicesSection } from "./components/DevicesSection";
-import { GatewaysSection } from "./components/GatewaysSection";
-import { Header } from "./components/Header";
-import { InterfacesSection } from "./components/InterfacesSection";
-import { SystemStrip } from "./components/SystemStrip";
+import { useEffect, useMemo, useState } from "react";
+import { AppShell, type NavSection } from "./components/AppShell";
+import { DeviceDrawer } from "./components/DeviceDrawer";
+import { DevicesView } from "./components/DevicesView";
+import { GatewaysView } from "./components/GatewaysView";
+import { InterfacesView } from "./components/InterfacesView";
+import { OverviewView } from "./components/OverviewView";
 import { useTelemetry } from "./hooks/useTelemetry";
+import type { DeviceInfo } from "./types";
+
+function getInitialDark(): boolean {
+  try {
+    const saved = window.localStorage.getItem("opnsense-os-theme");
+    if (saved === "dark") return true;
+    if (saved === "light") return false;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+  } catch {
+    return true;
+  }
+}
 
 export function App() {
-  const [dark, setDark] = useState<boolean>(() => {
-    const saved = window.localStorage.getItem("opnsense-os-theme");
-    return saved ? saved === "dark" : true;
-  });
-
+  const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [section, setSection] = useState<NavSection>("overview");
   const [selectedIface, setSelectedIface] = useState<string>("pppoe0");
+  const [selectedDeviceMac, setSelectedDeviceMac] = useState<string | null>(null);
+
   const telemetry = useTelemetry();
 
   useEffect(() => {
     const root = document.documentElement;
-    if (dark) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
+    root.classList.toggle("dark", dark);
+    root.style.colorScheme = dark ? "dark" : "light";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      const isDesktop = window.matchMedia?.("(min-width: 768px)").matches;
+      meta.setAttribute("content", dark ? "#0d0e11" : isDesktop ? "#ffffff" : "#f4f5f7");
     }
-    window.localStorage.setItem("opnsense-os-theme", dark ? "dark" : "light");
+    try {
+      window.localStorage.setItem("opnsense-os-theme", dark ? "dark" : "light");
+    } catch {
+      // ignore storage errors
+    }
   }, [dark]);
 
+  const interfaces = telemetry.latestTick?.interfaces ?? [];
+  const gateways = telemetry.latestTick?.gateways ?? [];
+
+  const activeDevice: DeviceInfo | null = useMemo(() => {
+    if (!selectedDeviceMac) return null;
+    return telemetry.devices.find((d) => d.mac === selectedDeviceMac) ?? null;
+  }, [selectedDeviceMac, telemetry.devices]);
+
+  const counts = useMemo(
+    () => ({
+      interfaces: interfaces.length,
+      gatewaysUp: gateways.filter((g) => g.status === "up").length,
+      gatewaysTotal: gateways.length,
+      devicesOnline: telemetry.devices.filter((d) => d.status === "online").length,
+    }),
+    [interfaces, gateways, telemetry.devices],
+  );
+
+  const handleOpenInterface = (iface: string) => {
+    setSelectedIface(iface);
+    setSection("interfaces");
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#090d16] dark:text-slate-100">
-      <Header
+    <>
+      <AppShell
+        activeSection={section}
+        onSelectSection={setSection}
         hello={telemetry.hello}
         system={telemetry.latestTick?.system ?? null}
         wsConnected={telemetry.wsConnected}
         agentConnected={telemetry.agentConnected}
+        paused={telemetry.paused}
+        onTogglePaused={telemetry.togglePaused}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
+        counts={counts}
+      >
+        {section === "overview" && (
+          <OverviewView
+            hello={telemetry.hello}
+            system={telemetry.latestTick?.system ?? null}
+            interfaces={interfaces}
+            gateways={gateways}
+            devices={telemetry.devices}
+            liveHistory={telemetry.liveHistory}
+            onOpenInterface={handleOpenInterface}
+            onOpenGateways={() => setSection("gateways")}
+            onOpenDevices={() => setSection("devices")}
+            onSelectDevice={(dev) => setSelectedDeviceMac(dev.mac)}
+          />
+        )}
+
+        {section === "interfaces" && (
+          <InterfacesView
+            interfaces={interfaces}
+            history={telemetry.history}
+            liveHistory={telemetry.liveHistory}
+            selectedIface={selectedIface}
+            onSelectIface={setSelectedIface}
+            range={telemetry.range}
+            onChangeRange={telemetry.setRange}
+            historyLoading={telemetry.historyLoading}
+          />
+        )}
+
+        {section === "gateways" && (
+          <GatewaysView
+            gateways={gateways}
+            liveHistory={telemetry.liveHistory}
+          />
+        )}
+
+        {section === "devices" && (
+          <DevicesView
+            devices={telemetry.devices}
+            selectedMac={selectedDeviceMac}
+            onSelectDevice={(dev) => setSelectedDeviceMac(dev.mac)}
+          />
+        )}
+      </AppShell>
+
+      <DeviceDrawer
+        device={activeDevice}
+        onClose={() => setSelectedDeviceMac(null)}
       />
-
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        <SystemStrip
-          system={telemetry.latestTick?.system ?? null}
-          hello={telemetry.hello}
-        />
-
-        <InterfacesSection
-          interfaces={telemetry.latestTick?.interfaces ?? []}
-          history={telemetry.history}
-          selectedIface={selectedIface}
-          onSelectIface={setSelectedIface}
-          range={telemetry.range}
-          onChangeRange={telemetry.setRange}
-          historyLoading={telemetry.historyLoading}
-          dark={dark}
-        />
-
-        <GatewaysSection gateways={telemetry.latestTick?.gateways ?? []} />
-
-        <DevicesSection devices={telemetry.devices} />
-      </main>
-    </div>
+    </>
   );
 }
 

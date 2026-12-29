@@ -1,9 +1,28 @@
 export function formatBps(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "0 bps";
   if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(2)} Gbps`;
-  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(bps >= 100_000_000 ? 1 : 2)} Mbps`;
+  if (bps >= 100_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`;
   if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} Kbps`;
   return `${Math.round(bps)} bps`;
+}
+
+export function formatBpsParts(bps: number): { value: string; unit: string } {
+  if (!Number.isFinite(bps) || bps <= 0) return { value: "0", unit: "bps" };
+  if (bps >= 1_000_000_000) return { value: (bps / 1_000_000_000).toFixed(2), unit: "Gbps" };
+  if (bps >= 100_000_000) return { value: (bps / 1_000_000).toFixed(1), unit: "Mbps" };
+  if (bps >= 1_000_000) return { value: (bps / 1_000_000).toFixed(2), unit: "Mbps" };
+  if (bps >= 1_000) return { value: (bps / 1_000).toFixed(1), unit: "Kbps" };
+  return { value: String(Math.round(bps)), unit: "bps" };
+}
+
+export function formatBpsCompact(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "0 b";
+  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(1)}G`;
+  if (bps >= 100_000_000) return `${(bps / 1_000_000).toFixed(0)}M`;
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)}M`;
+  if (bps >= 1_000) return `${(bps / 1_000).toFixed(0)}K`;
+  return `${Math.round(bps)}b`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -52,8 +71,32 @@ export function formatLeaseExpiry(expiryUnix?: number): string {
   return `in ${mins}m`;
 }
 
+export function formatLeaseExact(expiryUnix?: number): string {
+  if (!expiryUnix) return "Static / ARP entry";
+  const d = new Date(expiryUnix * 1000);
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function formatPps(pps: number): string {
+  if (!Number.isFinite(pps) || pps <= 0) return "0 pps";
   if (pps >= 1_000_000) return `${(pps / 1_000_000).toFixed(1)}M pps`;
   if (pps >= 1_000) return `${(pps / 1_000).toFixed(1)}k pps`;
-  return `${pps} pps`;
+  return `${Math.round(pps)} pps`;
+}
+
+export function formatRtt(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms >= 100) return `${Math.round(ms)} ms`;
+  return `${ms.toFixed(1)} ms`;
+}
+
+export function formatCount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  return n.toLocaleString();
 }

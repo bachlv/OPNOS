@@ -12,10 +12,15 @@ import type {
 export interface TelemetryState {
   wsConnected: boolean;
   agentConnected: boolean;
+  paused: boolean;
+  togglePaused: () => void;
   hello: HelloPayload | null;
   latestTick: TickPayload | null;
   devices: DeviceInfo[];
   devicesTsMs: number | null;
+  /** Always-live 2m rolling buffer updated on every WebSocket tick */
+  liveHistory: HistoryPoint[];
+  /** Selected range history for the Interfaces detailed chart */
   history: HistoryPoint[];
   range: HistoryRange;
   historyLoading: boolean;
@@ -45,19 +50,38 @@ function tickToHistoryPoint(tick: TickPayload): HistoryPoint {
   };
 }
 
+function appendLivePoint(prev: HistoryPoint[], pt: HistoryPoint): HistoryPoint[] {
+  const cutoff = pt.ts_unix_ms - 125_000;
+  const trimmed = prev.filter((p) => p.ts_unix_ms >= cutoff);
+  if (trimmed.length > 0 && trimmed[trimmed.length - 1].ts_unix_ms === pt.ts_unix_ms) {
+    return [...trimmed.slice(0, -1), pt];
+  }
+  return [...trimmed, pt];
+}
+
 export function useTelemetry(): TelemetryState {
   const [wsConnected, setWsConnected] = useState(false);
   const [agentConnected, setAgentConnected] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [hello, setHello] = useState<HelloPayload | null>(null);
   const [latestTick, setLatestTick] = useState<TickPayload | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [devicesTsMs, setDevicesTsMs] = useState<number | null>(null);
-  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [liveHistory, setLiveHistory] = useState<HistoryPoint[]>([]);
+  const [rangeHistory, setRangeHistory] = useState<HistoryPoint[]>([]);
   const [range, setRangeState] = useState<HistoryRange>("2m");
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const rangeRef = useRef<HistoryRange>(range);
   rangeRef.current = range;
+
+  const pausedRef = useRef<boolean>(paused);
+  pausedRef.current = paused;
+
+  // Keep latest buffered values while paused so unpausing snaps straight to live state
+  const bufferedTickRef = useRef<TickPayload | null>(null);
+  const bufferedLiveHistoryRef = useRef<HistoryPoint[] | null>(null);
+  const bufferedDevicesRef = useRef<{ devices: DeviceInfo[]; ts: number } | null>(null);
 
   const fetchHistory = useCallback(async (targetRange: HistoryRange) => {
     setHistoryLoading(true);
@@ -66,7 +90,12 @@ export function useTelemetry(): TelemetryState {
       if (!res.ok) return;
       const data: HistoryResponse = await res.json();
       if (rangeRef.current === targetRange) {
-        setHistory(data.points);
+        if (targetRange === "2m") {
+          setLiveHistory(data.points);
+          bufferedLiveHistoryRef.current = data.points;
+        } else {
+          setRangeHistory(data.points);
+        }
       }
     } catch {
       // transient network failure
@@ -81,17 +110,44 @@ export function useTelemetry(): TelemetryState {
     (next: HistoryRange) => {
       setRangeState(next);
       rangeRef.current = next;
-      void fetchHistory(next);
+      if (next !== "2m") {
+        void fetchHistory(next);
+      }
     },
-    [fetchHistory]
+    [fetchHistory],
   );
+
+  const togglePaused = useCallback(() => {
+    setPaused((prev) => {
+      const next = !prev;
+      pausedRef.current = next;
+      if (!next) {
+        if (bufferedTickRef.current) {
+          setLatestTick(bufferedTickRef.current);
+        }
+        if (bufferedLiveHistoryRef.current) {
+          setLiveHistory(bufferedLiveHistoryRef.current);
+        }
+        if (bufferedDevicesRef.current) {
+          setDevices(bufferedDevicesRef.current.devices);
+          setDevicesTsMs(bufferedDevicesRef.current.ts);
+        }
+        if (rangeRef.current !== "2m") {
+          void fetchHistory(rangeRef.current);
+        }
+      }
+      return next;
+    });
+  }, [fetchHistory]);
 
   // Refresh long-range charts periodically when not on 2m live stream
   useEffect(() => {
     if (range === "2m") return;
     const periodMs = range === "15m" ? 5000 : range === "1h" ? 10000 : 30000;
     const id = window.setInterval(() => {
-      void fetchHistory(range);
+      if (!pausedRef.current) {
+        void fetchHistory(range);
+      }
     }, periodMs);
     return () => window.clearInterval(id);
   }, [range, fetchHistory]);
@@ -121,31 +177,47 @@ export function useTelemetry(): TelemetryState {
             case "snapshot":
               setAgentConnected(frame.agent_connected);
               setHello(frame.hello);
-              setLatestTick(frame.latest_tick);
-              setDevices(frame.devices);
-              setDevicesTsMs(frame.devices_ts_unix_ms);
-              if (rangeRef.current === "2m") {
-                setHistory(frame.history);
-              } else {
+              bufferedTickRef.current = frame.latest_tick;
+              bufferedLiveHistoryRef.current = frame.history;
+              if (frame.devices_ts_unix_ms !== null) {
+                bufferedDevicesRef.current = {
+                  devices: frame.devices,
+                  ts: frame.devices_ts_unix_ms,
+                };
+              }
+              if (!pausedRef.current) {
+                setLatestTick(frame.latest_tick);
+                setDevices(frame.devices);
+                setDevicesTsMs(frame.devices_ts_unix_ms);
+                setLiveHistory(frame.history);
+              }
+              if (rangeRef.current !== "2m") {
                 void fetchHistory(rangeRef.current);
               }
               break;
             case "tick": {
               setAgentConnected(true);
-              setLatestTick(frame);
-              if (rangeRef.current === "2m") {
-                const pt = tickToHistoryPoint(frame);
-                setHistory((prev) => {
-                  const cutoff = frame.ts_unix_ms - 120_000;
-                  const trimmed = prev.filter((p) => p.ts_unix_ms >= cutoff);
-                  return [...trimmed, pt];
-                });
+              const pt = tickToHistoryPoint(frame);
+              bufferedTickRef.current = frame;
+              bufferedLiveHistoryRef.current = appendLivePoint(
+                bufferedLiveHistoryRef.current ?? [],
+                pt,
+              );
+              if (!pausedRef.current) {
+                setLatestTick(frame);
+                setLiveHistory(bufferedLiveHistoryRef.current);
               }
               break;
             }
             case "devices":
-              setDevices(frame.devices);
-              setDevicesTsMs(frame.ts_unix_ms);
+              bufferedDevicesRef.current = {
+                devices: frame.devices,
+                ts: frame.ts_unix_ms,
+              };
+              if (!pausedRef.current) {
+                setDevices(frame.devices);
+                setDevicesTsMs(frame.ts_unix_ms);
+              }
               break;
             case "agent_status":
               setAgentConnected(frame.connected);
@@ -182,11 +254,14 @@ export function useTelemetry(): TelemetryState {
   return {
     wsConnected,
     agentConnected,
+    paused,
+    togglePaused,
     hello,
     latestTick,
     devices,
     devicesTsMs,
-    history,
+    liveHistory,
+    history: range === "2m" ? liveHistory : rangeHistory,
     range,
     historyLoading,
     setRange,

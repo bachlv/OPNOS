@@ -1,0 +1,488 @@
+/* ==========================================================================
+   OPNsense OS — UniFi OS Layout, Surfaces & Controls
+   Adapted from HomeLab OS (https://github.com/imetn/homelab-os, MIT License)
+   ========================================================================== */
+
+@layer components {
+  .u5-mono {
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .u5-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Desktop locked app-shell so only main workspace scrolls */
+  @media (min-width: 768px) {
+    html,
+    body,
+    #root {
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+  }
+
+  /* ==================== TOP BAR (48px UniFi OS Header) ==================== */
+  .u5-topbar {
+    position: relative;
+    z-index: 40;
+    height: 48px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--u5-glass-bg);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border-bottom: 1px solid var(--u5-hairline);
+  }
+
+  /* ==================== LEFT NAVIGATION RAIL ==================== */
+  .u5-rail {
+    height: 100%;
+    flex-shrink: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    background: var(--u5-surface);
+    border-right: 1px solid var(--u5-hairline);
+    display: flex;
+    flex-direction: column;
+    padding: 10px 8px 12px;
+    gap: 2px;
+    transition: width 200ms var(--u5-ease);
+    z-index: 30;
+  }
+
+  .u5-rail-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--u5-r-sm);
+    font-size: var(--u5-fs-base);
+    font-weight: 500;
+    color: var(--u5-ink-2);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .u5-rail-item:hover {
+    background: var(--u5-hover);
+    color: var(--u5-ink);
+  }
+
+  .u5-rail-item.on {
+    background: var(--u5-selected);
+    color: var(--u5-blue);
+  }
+
+  .u5-rail-item.collapsed {
+    justify-content: center;
+    padding: 0;
+    width: 38px;
+    margin-inline: auto;
+  }
+
+  /* ==================== MAIN SCROLLABLE WORKSPACE ==================== */
+  .u5-main-scroll {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .u5-page {
+    width: 100%;
+    max-width: 1440px;
+    margin-inline: auto;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  @media (min-width: 768px) {
+    .u5-page {
+      padding: 20px 24px 28px;
+      gap: 20px;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .u5-page {
+      padding: 22px 32px 32px;
+      gap: 22px;
+    }
+  }
+
+  /* ==================== CARDS & SURFACES ==================== */
+  .ui-panel {
+    background: var(--u5-surface);
+    border: 1px solid var(--u5-hairline);
+    border-radius: var(--u5-r-panel);
+    box-shadow: var(--u5-shadow-card);
+    min-width: 0;
+  }
+
+  .dark .ui-panel-glass {
+    background: linear-gradient(
+      180deg,
+      rgba(30, 33, 41, 0.86) 0%,
+      rgba(22, 24, 30, 0.92) 100%
+    );
+    border-color: var(--u5-glass-border);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+
+  .ui-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(var(--strip-cols, 4), minmax(0, 1fr));
+    background: var(--u5-surface);
+    border: 1px solid var(--u5-hairline);
+    border-radius: var(--u5-r-panel);
+    overflow: hidden;
+  }
+
+  .ui-summary-cell {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 12px 14px;
+    min-width: 0;
+  }
+
+  .ui-summary-cell:not(:last-child) {
+    border-right: 1px solid var(--u5-hairline);
+  }
+
+  /* ==================== SEGMENTED CONTROLS ==================== */
+  .u5-capsule-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: var(--u5-ctrl-h);
+    padding: 2px;
+    border-radius: var(--u5-r-ctrl);
+    background: var(--u5-pill-track);
+    border: 1px solid var(--u5-ctrl-line);
+    box-sizing: border-box;
+  }
+
+  .u5-capsule-seg > button {
+    height: 100%;
+    padding: 0 10px;
+    border-radius: var(--u5-r-seg-thumb);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--u5-fs-sm);
+    font-weight: 500;
+    color: var(--u5-ink-2);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .u5-capsule-seg > button:hover {
+    color: var(--u5-ink);
+  }
+
+  .u5-capsule-seg > button.on {
+    background: var(--u5-surface);
+    color: var(--u5-ink);
+    box-shadow: var(--u5-shadow-seg);
+  }
+
+  .dark .u5-capsule-seg > button.on {
+    background: var(--u5-subtle);
+    color: var(--u5-ink);
+  }
+
+  /* ==================== SEARCH INPUT ==================== */
+  .u5-search {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: var(--u5-ctrl-h);
+    height: var(--u5-ctrl-h);
+    padding: 0 10px;
+    border-radius: var(--u5-r-ctrl);
+    background: var(--u5-pill-track);
+    color: var(--u5-ink-3);
+    font-size: var(--u5-fs-sm);
+    border: 1px solid var(--u5-ctrl-line);
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .u5-search:focus-within {
+    background: var(--u5-surface);
+    border-color: color-mix(in srgb, var(--u5-blue) 52%, transparent);
+  }
+
+  .u5-search input {
+    background: transparent;
+    border: none;
+    outline: none;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: var(--u5-fs-sm);
+    color: var(--u5-ink);
+  }
+
+  .u5-search input::placeholder {
+    color: var(--u5-ink-3);
+  }
+
+  /* ==================== BADGES & BUTTONS ==================== */
+  .u5-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border-radius: var(--u5-r-xs);
+    font-size: var(--u5-fs-xs);
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .u5-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: var(--u5-ctrl-h);
+    padding: 0 11px;
+    border-radius: var(--u5-r-ctrl);
+    font-size: var(--u5-fs-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .u5-btn-icon {
+    width: var(--u5-ctrl-h);
+    padding: 0;
+  }
+
+  .u5-btn-ghost {
+    background: transparent;
+    color: var(--u5-ink-2);
+  }
+
+  .u5-btn-ghost:hover {
+    background: var(--u5-hover);
+    color: var(--u5-ink);
+  }
+
+  .u5-btn-secondary {
+    background: var(--u5-surface);
+    color: var(--u5-ink);
+    border: 1px solid var(--u5-border);
+  }
+
+  .u5-btn-secondary:hover {
+    background: var(--u5-hover);
+  }
+
+  /* ==================== WHISPER UNIFI TABLES ==================== */
+  .u5-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .u5-table th {
+    text-align: left;
+    font-size: var(--u5-fs-xs);
+    font-weight: 500;
+    color: var(--u5-ink-3);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--u5-hairline);
+    white-space: nowrap;
+  }
+
+  .u5-table th:first-child,
+  .u5-table td:first-child {
+    padding-left: 16px;
+  }
+
+  .u5-table th:last-child,
+  .u5-table td:last-child {
+    padding-right: 16px;
+  }
+
+  .u5-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--u5-hairline) 75%, transparent);
+    font-size: var(--u5-fs-sm);
+    vertical-align: middle;
+  }
+
+  .u5-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .u5-table tbody tr.clickable {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .u5-table tbody tr.clickable:hover td {
+    background: var(--u5-hover);
+  }
+
+  .u5-table tbody tr.selected td {
+    background: var(--u5-selected);
+  }
+
+  /* ==================== SLIDE-OVER DETAIL DRAWER ==================== */
+  .u5-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: var(--u5-backdrop);
+    -webkit-backdrop-filter: blur(var(--u5-backdrop-blur));
+    backdrop-filter: blur(var(--u5-backdrop-blur));
+    display: flex;
+    justify-content: flex-end;
+    animation: u5FadeIn 150ms ease-out both;
+  }
+
+  .u5-drawer {
+    width: min(440px, 100vw);
+    height: 100%;
+    background: var(--u5-surface);
+    border-left: 1px solid var(--u5-hairline);
+    box-shadow: var(--u5-shadow-drawer);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: u5SlideInRight 200ms var(--u5-ease) both;
+  }
+
+  .dark .u5-drawer {
+    background: rgba(23, 25, 30, 0.94);
+    -webkit-backdrop-filter: blur(22px);
+    backdrop-filter: blur(22px);
+    border-left-color: var(--u5-glass-border);
+  }
+
+  /* ==================== MOBILE FLOATING LIQUID-GLASS DOCK ==================== */
+  .u5-m-dock-wrap {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 16px calc(12px + env(safe-area-inset-bottom));
+    pointer-events: none;
+  }
+
+  .u5-m-dock-pill {
+    pointer-events: auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    width: min(360px, calc(100vw - 28px));
+    height: 56px;
+    padding: 4px 5px;
+    border-radius: 999px;
+    background: var(--u5-glass-dock-bg);
+    border: 1px solid var(--u5-glass-border);
+    box-shadow: var(--u5-shadow-dock);
+    -webkit-backdrop-filter: blur(18px) saturate(185%);
+    backdrop-filter: blur(18px) saturate(185%);
+  }
+
+  .u5-m-dock-btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 46px;
+    border-radius: 999px;
+    color: var(--u5-ink-2);
+    font-size: 10px;
+    font-weight: 500;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .u5-m-dock-btn.on {
+    background: var(--u5-glass-highlight);
+    color: var(--u5-blue);
+  }
+
+  /* ==================== STATUS PULSE ANIMATION ==================== */
+  @keyframes status-halo {
+    0% {
+      transform: scale(1);
+      opacity: 0.72;
+    }
+    70% {
+      transform: scale(2.4);
+      opacity: 0;
+    }
+    100% {
+      transform: scale(2.4);
+      opacity: 0;
+    }
+  }
+
+  .status-pulse-ring {
+    animation: status-halo 2.2s var(--u5-ease) infinite;
+  }
+
+  @keyframes u5FadeIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes u5SlideInRight {
+    from {
+      transform: translateX(24px);
+      opacity: 0.6;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  .u5-swap {
+    transition: opacity 140ms ease-out;
+  }
+
+  .u5-swap[aria-busy="true"] {
+    opacity: 0.55;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .status-pulse-ring,
+    .u5-drawer-backdrop,
+    .u5-drawer {
+      animation: none !important;
+    }
+  }
+}

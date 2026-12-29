@@ -1,0 +1,165 @@
+/* ==========================================================================
+   OPNsense OS — UniFi OS Design Tokens
+   Adapted from HomeLab OS (https://github.com/imetn/homelab-os, MIT License)
+   Default: Porcelain Light | Optional: Graphite Dark
+   Directional rates: Upload Blue (--rate-up), Download Green (--rate-down)
+   ========================================================================== */
+
+:root,
+.light {
+  color-scheme: light;
+
+  /* Surfaces */
+  --u5-canvas: #f8f9fb;
+  --u5-m-bg: #f4f5f7;
+  --u5-surface: #ffffff;
+  --u5-surface-elevated: #ffffff;
+  --u5-subtle: #f2f4f7;
+  --u5-pill-track: #eef0f5;
+  --u5-hover: #f4f6fa;
+  --u5-selected: #edf5ff;
+
+  /* Translucent Glass Surfaces */
+  --u5-glass-bg: rgba(255, 255, 255, 0.82);
+  --u5-glass-dock-bg: rgba(255, 255, 255, 0.72);
+  --u5-glass-border: rgba(15, 23, 42, 0.08);
+  --u5-glass-highlight: rgba(15, 23, 42, 0.07);
+
+  /* Borders & Hairlines */
+  --u5-hairline: rgba(15, 23, 42, 0.072);
+  --u5-ctrl-line: rgba(15, 23, 42, 0.08);
+  --u5-border: #e3e7ef;
+  --u5-border-strong: #d4d9e2;
+
+  /* Typography Ink (WCAG AA compliant contrast) */
+  --u5-ink: #14161a;
+  --u5-ink-2: #4e5665;
+  --u5-ink-3: #6b7382;
+  --u5-offline: #8c94a3;
+
+  /* Brand & Semantic Status */
+  --u5-blue: #006fff;
+  --u5-blue-hover: #005de0;
+  --u5-blue-soft: rgba(0, 111, 255, 0.09);
+  --u5-ok: #16a34a;
+  --u5-ok-soft: rgba(22, 163, 74, 0.11);
+  --u5-warn: #d97706;
+  --u5-warn-soft: rgba(217, 119, 6, 0.12);
+  --u5-bad: #dc2626;
+  --u5-bad-hover: #c81e1e;
+  --u5-bad-soft: rgba(220, 38, 38, 0.1);
+  --u5-purple: #7c3aed;
+  --u5-purple-soft: rgba(124, 58, 237, 0.1);
+  --u5-cyan: #0891b2;
+  --u5-cyan-soft: rgba(8, 145, 178, 0.1);
+
+  /* Network Rate Semantics: Upload Blue / Download Green */
+  --rate-up: #006fff;
+  --rate-down: #16a34a;
+
+  /* Overlays & Elevation */
+  --u5-backdrop: rgba(15, 23, 42, 0.34);
+  --u5-backdrop-blur: 6px;
+  --u5-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --u5-shadow-seg: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --u5-shadow-drawer: -12px 0 40px rgba(15, 23, 42, 0.14);
+  --u5-shadow-dock:
+    0 12px 34px rgba(15, 23, 42, 0.14),
+    0 1px 3px rgba(15, 23, 42, 0.05),
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.45);
+
+  /* 5-Step Radius Scale */
+  --u5-r-xs: 6px;
+  --u5-r-sm: 8px;
+  --u5-r-md: 12px;
+  --u5-r-lg: 16px;
+  --u5-r-pill: 9999px;
+
+  /* Responsive Geometry Tokens */
+  --u5-r-panel: var(--u5-r-lg);
+  --u5-r-ctrl: 10px;
+  --u5-r-seg-thumb: 7px;
+  --u5-ctrl-h: 34px;
+
+  /* Typography Scale */
+  --u5-fs-xs: 11px;
+  --u5-fs-sm: 12px;
+  --u5-fs-base: 13px;
+  --u5-fs-md: 14px;
+  --u5-fs-lg: 16px;
+
+  /* Motion */
+  --u5-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Deep Graphite / UniFi Dark Surfaces */
+  --u5-canvas: #0d0e11;
+  --u5-m-bg: #0d0e11;
+  --u5-surface: #17191e;
+  --u5-surface-elevated: #1c1e24;
+  --u5-subtle: #21242b;
+  --u5-pill-track: #13151a;
+  --u5-hover: #242730;
+  --u5-selected: rgba(59, 139, 255, 0.16);
+
+  /* Translucent Glass Surfaces */
+  --u5-glass-bg: rgba(23, 25, 30, 0.78);
+  --u5-glass-dock-bg: rgba(28, 31, 38, 0.74);
+  --u5-glass-border: rgba(255, 255, 255, 0.09);
+  --u5-glass-highlight: rgba(255, 255, 255, 0.1);
+
+  /* Borders & Hairlines */
+  --u5-hairline: rgba(255, 255, 255, 0.072);
+  --u5-ctrl-line: rgba(255, 255, 255, 0.08);
+  --u5-border: #2a2d36;
+  --u5-border-strong: #393e4a;
+
+  /* Typography Ink */
+  --u5-ink: #f2f3f5;
+  --u5-ink-2: #9ba1ad;
+  --u5-ink-3: #747b88;
+  --u5-offline: #5a6170;
+
+  /* Brand & Semantic Status */
+  --u5-blue: #3b8bff;
+  --u5-blue-hover: #539aff;
+  --u5-blue-soft: rgba(59, 139, 255, 0.16);
+  --u5-ok: #22c55e;
+  --u5-ok-soft: rgba(34, 197, 94, 0.14);
+  --u5-warn: #f59e0b;
+  --u5-warn-soft: rgba(245, 158, 11, 0.15);
+  --u5-bad: #f43f5e;
+  --u5-bad-hover: #fb5673;
+  --u5-bad-soft: rgba(244, 63, 94, 0.15);
+  --u5-purple: #a78bfa;
+  --u5-purple-soft: rgba(167, 139, 250, 0.15);
+  --u5-cyan: #22d3ee;
+  --u5-cyan-soft: rgba(34, 211, 238, 0.14);
+
+  /* Network Rate Semantics */
+  --rate-up: #3b8bff;
+  --rate-down: #22c55e;
+
+  /* Overlays & Elevation */
+  --u5-backdrop: rgba(0, 0, 0, 0.62);
+  --u5-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --u5-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --u5-shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.52);
+  --u5-shadow-dock:
+    0 14px 36px rgba(0, 0, 0, 0.52),
+    inset 0 1px 1px rgba(255, 255, 255, 0.16),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.05);
+}
+
+@media (min-width: 768px) {
+  :root {
+    --u5-r-panel: var(--u5-r-md);
+    --u5-r-ctrl: var(--u5-r-sm);
+    --u5-r-seg-thumb: var(--u5-r-xs);
+    --u5-ctrl-h: 28px;
+  }
+}

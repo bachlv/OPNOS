@@ -1,15 +1,54 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
+@import "./styles/unifi.css";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
-@layer base {
-  :root {
-    color-scheme: light;
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background-color: var(--u5-m-bg);
+  overscroll-behavior-x: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--u5-m-bg);
+  color: var(--u5-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Helvetica Neue", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--u5-fs-base);
+  line-height: 1.42;
+  letter-spacing: -0.008em;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@media (min-width: 768px) {
+  html,
+  body {
+    background-color: var(--u5-canvas);
   }
-  .dark {
-    color-scheme: dark;
-  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--u5-blue);
+  outline-offset: 2px;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle thin scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+*:hover {
+  scrollbar-color: color-mix(in srgb, var(--u5-ink-3) 32%, transparent) transparent;
 }
