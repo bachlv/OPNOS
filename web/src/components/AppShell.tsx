@@ -65,6 +65,7 @@ export function AppShell({
   }, [activeSection]);
 
   const isLive = wsConnected && agentConnected;
+  const activeItem = NAV_ITEMS.find((item) => item.id === activeSection) ?? NAV_ITEMS[0];
   const cpuStr = system ? `${system.cpu_total_pct.toFixed(1)}%` : "";
   const memStr =
     system && system.mem_total_bytes > 0
@@ -86,21 +87,10 @@ export function AppShell({
             <BrandMark size={22} />
           </button>
 
-          <nav className="flex items-center gap-5 pl-3 md:pl-4" aria-label="Primary tabs">
-            {NAV_ITEMS.map((item) => {
-              const active = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectSection(item.id)}
-                  className={`u5-top-tab ${active ? "on" : ""}`}
-                  aria-current={active ? "page" : undefined}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
+          <nav className="flex items-center gap-5 pl-3 md:pl-4" aria-label="Active section">
+            <span className="u5-top-tab on !cursor-default" aria-current="page">
+              {activeItem.label}
+            </span>
           </nav>
         </div>
 
@@ -132,13 +122,9 @@ export function AppShell({
               title="Live CPU and memory"
             >
               {isLive && !paused && <StatusDot tone="ok" size="xs" />}
-              {cpuStr && (
-                <span>
-                  CPU <span className="inline-block w-[42px] text-right">{cpuStr}</span>
-                </span>
-              )}
+              {cpuStr && <span>CPU {cpuStr}</span>}
               {cpuStr && memStr && <span className="opacity-50">·</span>}
-              {memStr && <span className="inline-block min-w-[98px] text-right">{memStr}</span>}
+              {memStr && <span>{memStr}</span>}
             </button>
           )}
 
@@ -216,20 +202,6 @@ export function AppShell({
               </button>
             );
           })}
-
-          <div className="u5-rail-sep" />
-
-          <div className="flex-1" />
-
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            title={dark ? "Switch to light theme" : "Switch to dark theme"}
-            aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-            className="u5-rail-btn"
-          >
-            <HalfMoonIcon size={16} />
-          </button>
         </aside>
 
         {/* Main Scroll Container */}
