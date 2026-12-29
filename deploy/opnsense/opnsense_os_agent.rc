@@ -14,7 +14,7 @@ rcvar="opnsense_os_agent_enable"
 
 load_rc_config "${name}"
 : ${opnsense_os_agent_enable:="YES"}
-: ${opnsense_os_agent_env:="/usr/local/etc/opnsense-os-agent.env"}
+: ${opnsense_os_agent_envfile:="/usr/local/etc/opnsense-os-agent.env"}
 : ${opnsense_os_agent_bin:="/usr/local/bin/opnsense-agent"}
 : ${opnsense_os_agent_log:="/var/log/opnsense-os-agent.log"}
 
@@ -30,9 +30,9 @@ opnsense_os_agent_prestart()
     if [ ! -x "${opnsense_os_agent_bin}" ]; then
         err 1 "${opnsense_os_agent_bin} is not executable"
     fi
-    if [ -r "${opnsense_os_agent_env}" ]; then
+    if [ -r "${opnsense_os_agent_envfile}" ]; then
         set -a
-        . "${opnsense_os_agent_env}"
+        . "${opnsense_os_agent_envfile}"
         set +a
     fi
 }
