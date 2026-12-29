@@ -1,0 +1,59 @@
+export function formatBps(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "0 bps";
+  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(2)} Gbps`;
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(bps >= 100_000_000 ? 1 : 2)} Mbps`;
+  if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} Kbps`;
+  return `${Math.round(bps)} bps`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i += 1;
+  }
+  return `${val.toFixed(val >= 100 ? 0 : val >= 10 ? 1 : 2)} ${units[i]}`;
+}
+
+export function formatUptime(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return "—";
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m ${Math.floor(secs % 60)}s`;
+}
+
+export function formatTimeShort(tsMs: number, includeSeconds = true): string {
+  const d = new Date(tsMs);
+  return d.toLocaleTimeString([], {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(includeSeconds ? { second: "2-digit" } : {}),
+  });
+}
+
+export function formatLeaseExpiry(expiryUnix?: number): string {
+  if (!expiryUnix) return "Static / ARP";
+  const diffSecs = expiryUnix - Math.floor(Date.now() / 1000);
+  if (diffSecs <= 0) return "Expired";
+  const hours = Math.floor(diffSecs / 3600);
+  const mins = Math.floor((diffSecs % 3600) / 60);
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    return `in ${days}d ${hours % 24}h`;
+  }
+  if (hours > 0) return `in ${hours}h ${mins}m`;
+  return `in ${mins}m`;
+}
+
+export function formatPps(pps: number): string {
+  if (pps >= 1_000_000) return `${(pps / 1_000_000).toFixed(1)}M pps`;
+  if (pps >= 1_000) return `${(pps / 1_000).toFixed(1)}k pps`;
+  return `${pps} pps`;
+}

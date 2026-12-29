@@ -1,0 +1,445 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use opnsense_shared::{DeviceInfo, DeviceStatus};
+use tokio::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseEntry {
+    pub expiry_unix: Option<i64>,
+    pub mac: String,
+    pub ip: String,
+    pub hostname: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArpEntry {
+    pub hostname: Option<String>,
+    pub ip: String,
+    pub mac: String,
+    pub iface: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NdpEntry {
+    pub ipv6: String,
+    pub mac: String,
+    pub iface: String,
+    pub reachable: bool,
+}
+
+pub fn normalize_mac(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().to_ascii_lowercase().replace('-', ":");
+    let parts: Vec<&str> = cleaned.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(6);
+    for p in parts {
+        if p.is_empty() || p.len() > 2 || !p.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        out.push(format!("{:0>2}", p));
+    }
+    Some(out.join(":"))
+}
+
+/// Parses `/var/db/dnsmasq.leases`:
+/// `<expiry_epoch> <mac> <ip> <hostname_or_star> <client_id>`
+pub fn parse_dnsmasq_leases(content: &str) -> Vec<LeaseEntry> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let expiry_unix = parts[0].parse::<i64>().ok().filter(|&e| e > 0);
+        let Some(mac) = normalize_mac(parts[1]) else {
+            continue;
+        };
+        let ip = parts[2].to_string();
+        let hostname = if parts[3] == "*" || parts[3].is_empty() {
+            None
+        } else {
+            Some(parts[3].to_string())
+        };
+        out.push(LeaseEntry {
+            expiry_unix,
+            mac,
+            ip,
+            hostname,
+        });
+    }
+    out
+}
+
+/// Parses FreeBSD `arp -an`:
+/// `? (192.168.10.98) at 00:00:5e:00:53:01 on igc0 expires in 1199 seconds [ethernet]`
+pub fn parse_arp_an(content: &str) -> Vec<ArpEntry> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.contains("(incomplete)") {
+            continue;
+        }
+        let Some((host_part, rest)) = line.split_once(" (") else {
+            continue;
+        };
+        let Some((ip_part, rest)) = rest.split_once(") at ") else {
+            continue;
+        };
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.len() < 3 || tokens[1] != "on" {
+            continue;
+        }
+        let Some(mac) = normalize_mac(tokens[0]) else {
+            continue;
+        };
+        let iface = tokens[2].to_string();
+        let host = host_part.trim();
+        let hostname = if host.is_empty() || host == "?" {
+            None
+        } else {
+            Some(host.to_string())
+        };
+        out.push(ArpEntry {
+            hostname,
+            ip: ip_part.trim().to_string(),
+            mac,
+            iface,
+        });
+    }
+    out
+}
+
+/// Parses FreeBSD `ndp -an`:
+/// `fe80::1%igc0                         00:00:5e:00:53:01   igc0 23h59m55s S R`
+pub fn parse_ndp_an(content: &str) -> Vec<NdpEntry> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with("Neighbor")
+            || line.contains("(incomplete)")
+        {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let ipv6 = parts[0]
+            .split('%')
+            .next()
+            .unwrap_or(parts[0])
+            .to_string();
+        if !ipv6.contains(':') {
+            continue;
+        }
+        let Some(mac) = normalize_mac(parts[1]) else {
+            continue;
+        };
+        let iface = parts[2].to_string();
+        let state = parts[4];
+        let reachable = matches!(state, "R" | "D" | "P");
+        out.push(NdpEntry {
+            ipv6,
+            mac,
+            iface,
+            reachable,
+        });
+    }
+    out
+}
+
+/// Merges dnsmasq leases, ARP table, and NDP table by normalized MAC address.
+pub fn merge_devices(
+    leases: &[LeaseEntry],
+    arp: &[ArpEntry],
+    ndp: &[NdpEntry],
+    iface_map: &HashMap<String, String>,
+    oui_map: &HashMap<String, String>,
+) -> Vec<DeviceInfo> {
+    #[derive(Default)]
+    struct Acc {
+        ipv4s: BTreeSet<String>,
+        ipv6s: BTreeSet<String>,
+        lease_hostname: Option<String>,
+        arp_hostname: Option<String>,
+        iface: Option<String>,
+        lease_expiry_unix: Option<i64>,
+        seen_live: bool,
+    }
+
+    let mut by_mac: BTreeMap<String, Acc> = BTreeMap::new();
+
+    for l in leases {
+        let entry = by_mac.entry(l.mac.clone()).or_default();
+        if l.ip.contains(':') {
+            entry.ipv6s.insert(l.ip.clone());
+        } else {
+            entry.ipv4s.insert(l.ip.clone());
+        }
+        if l.hostname.is_some() {
+            entry.lease_hostname = l.hostname.clone();
+        }
+        if let Some(exp) = l.expiry_unix {
+            entry.lease_expiry_unix = Some(
+                entry
+                    .lease_expiry_unix
+                    .map_or(exp, |cur| cur.max(exp)),
+            );
+        }
+    }
+
+    for a in arp {
+        let entry = by_mac.entry(a.mac.clone()).or_default();
+        entry.ipv4s.insert(a.ip.clone());
+        if a.hostname.is_some() && entry.arp_hostname.is_none() {
+            entry.arp_hostname = a.hostname.clone();
+        }
+        entry.iface = Some(a.iface.clone());
+        entry.seen_live = true;
+    }
+
+    for n in ndp {
+        let entry = by_mac.entry(n.mac.clone()).or_default();
+        entry.ipv6s.insert(n.ipv6.clone());
+        if entry.iface.is_none() {
+            entry.iface = Some(n.iface.clone());
+        }
+        if n.reachable {
+            entry.seen_live = true;
+        }
+    }
+
+    let mut devices: Vec<DeviceInfo> = by_mac
+        .into_iter()
+        .map(|(mac, acc)| {
+            let iface = acc.iface.unwrap_or_else(|| "unknown".to_string());
+            let iface_label = iface_map
+                .get(&iface)
+                .cloned()
+                .unwrap_or_else(|| iface.clone());
+            let hostname = acc.lease_hostname.or(acc.arp_hostname);
+            let vendor = lookup_oui(&mac, oui_map);
+
+            let mut ipv6s: Vec<String> = acc.ipv6s.into_iter().collect();
+            // Sort global unicast before link-local fe80::
+            ipv6s.sort_by_key(|ip| (ip.starts_with("fe80:"), ip.clone()));
+
+            DeviceInfo {
+                mac,
+                ipv4s: acc.ipv4s.into_iter().collect(),
+                ipv6s,
+                hostname,
+                vendor,
+                iface,
+                iface_label,
+                lease_expiry_unix: acc.lease_expiry_unix,
+                status: if acc.seen_live {
+                    DeviceStatus::Online
+                } else {
+                    DeviceStatus::Stale
+                },
+            }
+        })
+        .collect();
+
+    devices.sort_by(|a, b| {
+        let a_online = matches!(a.status, DeviceStatus::Online);
+        let b_online = matches!(b.status, DeviceStatus::Online);
+        b_online
+            .cmp(&a_online)
+            .then_with(|| a.iface_label.cmp(&b.iface_label))
+            .then_with(|| a.ipv4s.first().cmp(&b.ipv4s.first()))
+            .then_with(|| a.mac.cmp(&b.mac))
+    });
+
+    devices
+}
+
+fn lookup_oui(mac: &str, oui_map: &HashMap<String, String>) -> Option<String> {
+    if oui_map.is_empty() {
+        return None;
+    }
+    let hex_only: String = mac.chars().filter(|c| *c != ':').collect();
+    if hex_only.len() < 6 {
+        return None;
+    }
+    let prefix6 = hex_only[..6].to_ascii_uppercase();
+    if let Some(v) = oui_map.get(&prefix6) {
+        return Some(v.clone());
+    }
+    let colon_prefix = mac[..8].to_ascii_uppercase();
+    oui_map.get(&colon_prefix).cloned()
+}
+
+/// Best-effort loader for OPNsense's hostwatch OUI database using the `sqlite3` CLI
+/// (avoids linking libsqlite3 into the FreeBSD agent binary).
+pub async fn load_oui_table(db_path: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if !Path::new(db_path).exists() {
+        return map;
+    }
+    let Ok(output) = Command::new("sqlite3")
+        .args([
+            "-readonly",
+            "-separator",
+            "\t",
+            db_path,
+            "SELECT assignment, organization_name FROM oui;",
+        ])
+        .output()
+        .await
+    else {
+        return map;
+    };
+    if !output.status.success() {
+        return map;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        if let Some((assignment, org)) = line.split_once('\t') {
+            let key: String = assignment
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect::<String>()
+                .to_ascii_uppercase();
+            let org = org.trim();
+            if key.len() >= 6 && !org.is_empty() {
+                map.insert(key, org.to_string());
+            }
+        }
+    }
+    map
+}
+
+pub async fn collect_devices(
+    leases_path: &str,
+    iface_map: &HashMap<String, String>,
+    oui_map: &HashMap<String, String>,
+) -> Vec<DeviceInfo> {
+    let leases = tokio::fs::read_to_string(leases_path)
+        .await
+        .map(|s| parse_dnsmasq_leases(&s))
+        .unwrap_or_default();
+
+    let arp = Command::new("arp")
+        .arg("-an")
+        .output()
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_arp_an(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    let ndp = Command::new("ndp")
+        .arg("-an")
+        .output()
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_ndp_an(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    merge_devices(&leases, &arp, &ndp, iface_map, oui_map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dnsmasq_leases_sample() {
+        let sample = "\
+1798621200 00:00:5e:00:53:01 192.168.10.98 macbook-pro 01:00:00:5e:00:53:01
+0 aa:bb:cc:dd:ee:ff 192.168.30.15 * *
+1798625000 00:11:22:33:44:55 192.168.20.2 truenas 01:00:11:22:33:44:55
+";
+        let leases = parse_dnsmasq_leases(sample);
+        assert_eq!(leases.len(), 3);
+        assert_eq!(leases[0].mac, "00:00:5e:00:53:01");
+        assert_eq!(leases[0].hostname.as_deref(), Some("macbook-pro"));
+        assert_eq!(leases[0].expiry_unix, Some(1798621200));
+
+        assert_eq!(leases[1].hostname, None);
+        assert_eq!(leases[1].expiry_unix, None);
+    }
+
+    #[test]
+    fn parses_arp_an_sample() {
+        let sample = "\
+? (192.168.10.98) at 00:00:5e:00:53:01 on igc0 expires in 1199 seconds [ethernet]
+? (192.168.10.99) at (incomplete) on igc0 expired [ethernet]
+truenas.lan (192.168.20.2) at 00:11:22:33:44:55 on igc1 permanent [ethernet]
+";
+        let entries = parse_arp_an(sample);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].ip, "192.168.10.98");
+        assert_eq!(entries[0].mac, "00:00:5e:00:53:01");
+        assert_eq!(entries[0].iface, "igc0");
+        assert_eq!(entries[0].hostname, None);
+
+        assert_eq!(entries[1].hostname.as_deref(), Some("truenas.lan"));
+        assert_eq!(entries[1].iface, "igc1");
+    }
+
+    #[test]
+    fn parses_ndp_an_sample() {
+        let sample = "\
+Neighbor                             Linklayer Address  Netif Expire    S Flags
+fe80::1%igc0                         00:00:5e:00:53:01   igc0 23h59m55s R R
+2001:db8::98                    00:00:5e:00:53:01   igc0 12m10s    S
+fe80::99%vlan0.2                     (incomplete)       vlan0.2 expired I
+";
+        let entries = parse_ndp_an(sample);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].ipv6, "fe80::1");
+        assert_eq!(entries[0].iface, "igc0");
+        assert!(entries[0].reachable);
+        assert_eq!(entries[1].ipv6, "2001:db8::98");
+        assert!(!entries[1].reachable);
+    }
+
+    #[test]
+    fn merges_leases_arp_ndp_and_oui() {
+        let leases = parse_dnsmasq_leases(
+            "1798621200 00:00:5e:00:53:01 192.168.10.98 macbook-pro *\n\
+             1798621200 11:22:33:44:55:66 192.168.30.50 smart-plug *\n",
+        );
+        let arp = parse_arp_an(
+            "? (192.168.10.98) at 00:00:5e:00:53:01 on igc0 expires in 900 seconds [ethernet]\n",
+        );
+        let ndp = parse_ndp_an(
+            "fe80::1%igc0 00:00:5e:00:53:01 igc0 10m R\n\
+             2001:db8::98 00:00:5e:00:53:01 igc0 10m S\n",
+        );
+
+        let mut iface_map = HashMap::new();
+        iface_map.insert("igc0".into(), "LAN".into());
+        let mut oui_map = HashMap::new();
+        oui_map.insert("00005E".into(), "Apple, Inc.".into());
+
+        let devices = merge_devices(&leases, &arp, &ndp, &iface_map, &oui_map);
+        assert_eq!(devices.len(), 2);
+
+        // Online device comes first
+        assert_eq!(devices[0].mac, "00:00:5e:00:53:01");
+        assert_eq!(devices[0].status, DeviceStatus::Online);
+        assert_eq!(devices[0].iface_label, "LAN");
+        assert_eq!(devices[0].hostname.as_deref(), Some("macbook-pro"));
+        assert_eq!(devices[0].vendor.as_deref(), Some("Apple, Inc."));
+        assert_eq!(devices[0].ipv4s, vec!["192.168.10.98"]);
+        assert_eq!(devices[0].ipv6s, vec!["2001:db8::98", "fe80::1"]);
+
+        // Lease-only device is Stale
+        assert_eq!(devices[1].mac, "11:22:33:44:55:66");
+        assert_eq!(devices[1].status, DeviceStatus::Stale);
+    }
+}

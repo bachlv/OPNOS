@@ -1,0 +1,263 @@
+pub mod config;
+pub mod devices;
+pub mod dpinger;
+#[cfg(target_os = "freebsd")]
+pub mod freebsd;
+pub mod math;
+pub mod mock;
+pub mod probes;
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::{SinkExt, StreamExt};
+use opnsense_shared::{AgentEnvelope, DevicesPayload, GatewayStatus, TickPayload};
+use tokio::sync::{watch, RwLock};
+use tokio::time::{interval, sleep};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{info, warn};
+
+use crate::config::AgentConfig;
+use crate::mock::MockCollector;
+
+#[cfg(target_os = "freebsd")]
+use crate::freebsd::FreeBsdCollector;
+
+enum CollectorBackend {
+    #[cfg(target_os = "freebsd")]
+    FreeBsd(FreeBsdCollector),
+    Mock(MockCollector),
+}
+
+pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>) {
+    info!(
+        server_url = %config.server_url,
+        mock = config.mock_mode,
+        ifaces = config.interfaces.len(),
+        tick_ms = config.tick_interval_ms,
+        devices_ms = config.devices_interval_ms,
+        "starting opnsense-agent"
+    );
+
+    let probe_results: Arc<RwLock<Vec<GatewayStatus>>> = Arc::new(RwLock::new(Vec::new()));
+    let probe_handle = if !config.mock_mode {
+        let targets = config.wan_probes.clone();
+        let probe_interval = config.probe_interval_ms;
+        let probe_out = Arc::clone(&probe_results);
+        let probe_shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            probes::run_probe_loop(targets, probe_interval, probe_out, probe_shutdown).await;
+        }))
+    } else {
+        None
+    };
+
+    let oui_map = if !config.mock_mode {
+        let map = devices::load_oui_table(&config.oui_db_path).await;
+        if !map.is_empty() {
+            info!(entries = map.len(), "loaded OUI vendor table");
+        }
+        map
+    } else {
+        Default::default()
+    };
+
+    let mut backend = if config.mock_mode {
+        CollectorBackend::Mock(MockCollector::new())
+    } else {
+        #[cfg(target_os = "freebsd")]
+        {
+            CollectorBackend::FreeBsd(FreeBsdCollector::new())
+        }
+        #[cfg(not(target_os = "freebsd"))]
+        {
+            CollectorBackend::Mock(MockCollector::new())
+        }
+    };
+
+    let mut backoff = Duration::from_secs(1);
+    let max_backoff = Duration::from_secs(30);
+
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+
+        match connect_and_stream(&config, &mut backend, &probe_results, &oui_map, &mut shutdown)
+            .await
+        {
+            Ok(()) => {
+                // Clean shutdown requested
+                break;
+            }
+            Err(err) => {
+                warn!(error = %err, retry_secs = backoff.as_secs(), "agent connection lost; reconnecting");
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    _ = sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(max_backoff);
+            }
+        }
+    }
+
+    if let Some(handle) = probe_handle {
+        let _ = handle.await;
+    }
+    info!("opnsense-agent stopped cleanly");
+}
+
+#[allow(unused_variables)]
+async fn connect_and_stream(
+    config: &AgentConfig,
+    backend: &mut CollectorBackend,
+    probe_results: &Arc<RwLock<Vec<GatewayStatus>>>,
+    oui_map: &std::collections::HashMap<String, String>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<(), String> {
+    let mut request = config
+        .server_url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("invalid server URL: {e}"))?;
+
+    if !config.token.is_empty() {
+        let header_val = HeaderValue::from_str(&format!("Bearer {}", config.token))
+            .map_err(|e| format!("invalid AGENT_TOKEN header value: {e}"))?;
+        request.headers_mut().insert("Authorization", header_val);
+    }
+
+    let (ws_stream, _) = tokio::time::timeout(Duration::from_secs(10), connect_async(request))
+        .await
+        .map_err(|_| "WebSocket connect timed out".to_string())?
+        .map_err(|e| format!("WebSocket connect failed: {e}"))?;
+
+    info!(url = %config.server_url, "connected to opnsense-server");
+
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+    // 1. Send Hello immediately
+    let hello = match backend {
+        #[cfg(target_os = "freebsd")]
+        CollectorBackend::FreeBsd(c) => c.collect_hello(),
+        CollectorBackend::Mock(c) => c.collect_hello(),
+    };
+    send_envelope(&mut ws_tx, &AgentEnvelope::Hello(hello)).await?;
+
+    // 2. Send an immediate initial devices snapshot
+    let initial_devices = collect_devices_for_backend(backend, config, oui_map).await;
+    send_envelope(
+        &mut ws_tx,
+        &AgentEnvelope::Devices(DevicesPayload {
+            ts_unix_ms: now_unix_ms(),
+            devices: initial_devices,
+        }),
+    )
+    .await?;
+
+    let mut tick_timer = interval(Duration::from_millis(config.tick_interval_ms));
+    tick_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut devices_timer = interval(Duration::from_millis(config.devices_interval_ms));
+    devices_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Consume the immediate first tick so devices fire after one full interval
+    devices_timer.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    let _ = ws_tx.send(Message::Close(None)).await;
+                    return Ok(());
+                }
+            }
+            incoming = ws_rx.next() => {
+                match incoming {
+                    Some(Ok(Message::Ping(payload))) => {
+                        ws_tx.send(Message::Pong(payload))
+                            .await
+                            .map_err(|e| format!("pong send failed: {e}"))?;
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        return Err("server closed WebSocket".to_string());
+                    }
+                    Some(Err(e)) => {
+                        return Err(format!("WebSocket read error: {e}"));
+                    }
+                    _ => {}
+                }
+            }
+            _ = tick_timer.tick() => {
+                let ts_unix_ms = now_unix_ms();
+                let (system, interfaces, gateways) = match backend {
+                    #[cfg(target_os = "freebsd")]
+                    CollectorBackend::FreeBsd(c) => {
+                        let (sys, ifaces) = c.collect_system_and_interfaces(&config.interfaces);
+                        let mut gws = dpinger::collect_dpinger(&config.dpinger_dir).await;
+                        let probes = probe_results.read().await.clone();
+                        gws.extend(probes);
+                        (sys, ifaces, gws)
+                    }
+                    CollectorBackend::Mock(c) => c.collect_tick(&config.interfaces),
+                };
+
+                let envelope = AgentEnvelope::Tick(TickPayload {
+                    ts_unix_ms,
+                    system,
+                    interfaces,
+                    gateways,
+                });
+                send_envelope(&mut ws_tx, &envelope).await?;
+            }
+            _ = devices_timer.tick() => {
+                let devices = collect_devices_for_backend(backend, config, oui_map).await;
+                let envelope = AgentEnvelope::Devices(DevicesPayload {
+                    ts_unix_ms: now_unix_ms(),
+                    devices,
+                });
+                send_envelope(&mut ws_tx, &envelope).await?;
+            }
+        }
+    }
+}
+
+#[allow(unused_variables)]
+async fn collect_devices_for_backend(
+    backend: &CollectorBackend,
+    config: &AgentConfig,
+    oui_map: &std::collections::HashMap<String, String>,
+) -> Vec<opnsense_shared::DeviceInfo> {
+    match backend {
+        #[cfg(target_os = "freebsd")]
+        CollectorBackend::FreeBsd(_) => {
+            devices::collect_devices(&config.dnsmasq_leases_path, &config.interface_map, oui_map)
+                .await
+        }
+        CollectorBackend::Mock(c) => c.collect_devices(),
+    }
+}
+
+async fn send_envelope<S>(ws_tx: &mut S, envelope: &AgentEnvelope) -> Result<(), String>
+where
+    S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let text = serde_json::to_string(envelope).map_err(|e| format!("json serialize error: {e}"))?;
+    ws_tx
+        .send(Message::Text(text))
+        .await
+        .map_err(|e| format!("WebSocket write error: {e}"))
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

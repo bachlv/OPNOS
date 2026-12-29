@@ -1,0 +1,27 @@
+services:
+  opnsense-os:
+    image: opnsense-os:latest
+    container_name: opnsense-os
+    restart: unless-stopped
+    ports:
+      # Direct link for OPNsense agent (192.168.20.1 -> 192.168.20.2:8090)
+      - "192.168.20.2:8090:8090"
+    environment:
+      LISTEN_ADDR: "0.0.0.0:8090"
+      DB_PATH: "/data/opnsense-os.db"
+      WEB_DIR: "/app/web/dist"
+      AGENT_TOKEN: "${AGENT_TOKEN:?set AGENT_TOKEN in .env}"
+      RUST_LOG: "info"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.opnsense-os.rule=Host(`opnsense-os.example.com`)"
+      - "traefik.http.routers.opnsense-os.entrypoints=websecure"
+      - "traefik.http.routers.opnsense-os.tls=true"
+      - "traefik.http.services.opnsense-os.loadbalancer.server.port=8090"

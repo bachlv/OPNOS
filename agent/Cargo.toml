@@ -1,0 +1,19 @@
+[package]
+name = "opnsense-agent"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "opnsense-agent"
+path = "src/main.rs"
+
+[dependencies]
+opnsense-shared = { path = "../shared" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "process", "io-util", "sync", "fs"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

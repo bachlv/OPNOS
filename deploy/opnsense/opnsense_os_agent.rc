@@ -1,0 +1,40 @@
+#!/bin/sh
+#
+# PROVIDE: opnsense_os_agent
+# REQUIRE: NETWORKING LOGIN
+# KEYWORD: shutdown
+#
+# Install to: /usr/local/etc/rc.d/opnsense_os_agent (chmod 0755)
+# Optional config: /usr/local/etc/opnsense-os-agent.env
+
+. /etc/rc.subr
+
+name="opnsense_os_agent"
+rcvar="opnsense_os_agent_enable"
+
+load_rc_config "${name}"
+: ${opnsense_os_agent_enable:="YES"}
+: ${opnsense_os_agent_env:="/usr/local/etc/opnsense-os-agent.env"}
+: ${opnsense_os_agent_bin:="/usr/local/bin/opnsense-agent"}
+: ${opnsense_os_agent_log:="/var/log/opnsense-os-agent.log"}
+
+pidfile="/var/run/${name}.pid"
+procname="${opnsense_os_agent_bin}"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 3 -P ${pidfile} -o ${opnsense_os_agent_log} -t ${name} ${opnsense_os_agent_bin}"
+
+start_precmd="opnsense_os_agent_prestart"
+
+opnsense_os_agent_prestart()
+{
+    if [ ! -x "${opnsense_os_agent_bin}" ]; then
+        err 1 "${opnsense_os_agent_bin} is not executable"
+    fi
+    if [ -r "${opnsense_os_agent_env}" ]; then
+        set -a
+        . "${opnsense_os_agent_env}"
+        set +a
+    fi
+}
+
+run_rc_command "$1"
