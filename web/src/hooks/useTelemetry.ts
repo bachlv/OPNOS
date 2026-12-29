@@ -68,12 +68,16 @@ export function useTelemetry(): TelemetryState {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [devicesTsMs, setDevicesTsMs] = useState<number | null>(null);
   const [liveHistory, setLiveHistory] = useState<HistoryPoint[]>([]);
-  const [rangeHistory, setRangeHistory] = useState<HistoryPoint[]>([]);
+  const [rangeCache, setRangeCache] = useState<Partial<Record<HistoryRange, HistoryPoint[]>>>({});
+  const [displayedHistory, setDisplayedHistory] = useState<HistoryPoint[]>([]);
   const [range, setRangeState] = useState<HistoryRange>("2m");
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const rangeRef = useRef<HistoryRange>(range);
   rangeRef.current = range;
+
+  const rangeCacheRef = useRef<Partial<Record<HistoryRange, HistoryPoint[]>>>(rangeCache);
+  rangeCacheRef.current = rangeCache;
 
   const pausedRef = useRef<boolean>(paused);
   pausedRef.current = paused;
@@ -89,12 +93,15 @@ export function useTelemetry(): TelemetryState {
       const res = await fetch(`/api/history?range=${targetRange}`);
       if (!res.ok) return;
       const data: HistoryResponse = await res.json();
-      if (rangeRef.current === targetRange) {
-        if (targetRange === "2m") {
+      if (targetRange === "2m") {
+        bufferedLiveHistoryRef.current = data.points;
+        if (rangeRef.current === targetRange) {
           setLiveHistory(data.points);
-          bufferedLiveHistoryRef.current = data.points;
-        } else {
-          setRangeHistory(data.points);
+        }
+      } else {
+        setRangeCache((prev) => ({ ...prev, [targetRange]: data.points }));
+        if (rangeRef.current === targetRange) {
+          setDisplayedHistory(data.points);
         }
       }
     } catch {
@@ -111,10 +118,19 @@ export function useTelemetry(): TelemetryState {
       setRangeState(next);
       rangeRef.current = next;
       if (next !== "2m") {
+        // Stale-while-revalidate: keep cached range or previous visible points until fetch resolves
+        const hit = rangeCacheRef.current[next];
+        if (hit) {
+          setDisplayedHistory(hit);
+        } else if (displayedHistory.length === 0 && bufferedLiveHistoryRef.current?.length) {
+          setDisplayedHistory(bufferedLiveHistoryRef.current);
+        }
         void fetchHistory(next);
+      } else {
+        setHistoryLoading(false);
       }
     },
-    [fetchHistory],
+    [fetchHistory, displayedHistory.length],
   );
 
   const togglePaused = useCallback(() => {
@@ -251,6 +267,9 @@ export function useTelemetry(): TelemetryState {
     };
   }, [fetchHistory]);
 
+  const resolvedHistory =
+    range === "2m" ? liveHistory : (rangeCache[range] ?? displayedHistory);
+
   return {
     wsConnected,
     agentConnected,
@@ -261,7 +280,7 @@ export function useTelemetry(): TelemetryState {
     devices,
     devicesTsMs,
     liveHistory,
-    history: range === "2m" ? liveHistory : rangeHistory,
+    history: resolvedHistory,
     range,
     historyLoading,
     setRange,

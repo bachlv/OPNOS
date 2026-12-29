@@ -50,7 +50,8 @@ export function DualBarChart({
     return () => ro.disconnect();
   }, []);
 
-  const svgH = Math.max(72, height - 22);
+  const xAxisH = 22;
+  const svgH = Math.max(72, height - xAxisH);
 
   const { pitch, barW, slotCount, bars, midY, downPath, upPath, xLabels } = useMemo(() => {
     const seriesLen = data.length;
@@ -163,8 +164,11 @@ export function DualBarChart({
   };
 
   return (
-    <div className="relative flex w-full select-none flex-col">
-      <div ref={wrapRef} className="relative w-full" style={{ height: svgH }}>
+    <div
+      className="relative flex w-full shrink-0 select-none flex-col overflow-hidden"
+      style={{ height, minHeight: height }}
+    >
+      <div ref={wrapRef} className="relative w-full shrink-0" style={{ height: svgH }}>
         {data.length === 0 && (
           <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
             <span className="bg-[var(--u5-canvas)] px-2">{emptyText}</span>
@@ -176,6 +180,7 @@ export function DualBarChart({
           viewBox={`0 0 ${measuredW} ${svgH}`}
           width="100%"
           height={svgH}
+          style={{ height: svgH }}
           preserveAspectRatio="none"
           fill="none"
           className="block w-full cursor-crosshair touch-pan-y"
@@ -271,13 +276,17 @@ export function DualBarChart({
         )}
       </div>
 
-      {xLabels.length > 0 && (
-        <div className="u5-mono mt-1.5 flex items-center justify-between gap-1 text-[length:var(--u5-fs-xs)] leading-none text-[var(--u5-ink-3)]">
-          {xLabels.map((lbl, i) => (
-            <span key={i}>{lbl}</span>
-          ))}
-        </div>
-      )}
+      {/* Always rendered with fixed height so switching ranges never shifts vertical layout */}
+      <div
+        className="u5-mono flex shrink-0 items-end justify-between gap-1 whitespace-nowrap text-[length:var(--u5-fs-xs)] leading-none text-[var(--u5-ink-3)]"
+        style={{ height: xAxisH }}
+      >
+        {xLabels.length > 0 ? (
+          xLabels.map((lbl, i) => <span key={i}>{lbl}</span>)
+        ) : (
+          <span aria-hidden="true">&nbsp;</span>
+        )}
+      </div>
     </div>
   );
 }

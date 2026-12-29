@@ -702,17 +702,17 @@ export function OverviewView({
 
             <span className="hidden text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)] sm:inline-flex sm:items-center sm:gap-1">
               <span>Peak</span>
-              <span className="inline-block min-w-[78px] text-right">
+              <span className="inline-block w-[88px] text-right">
                 ↑ {formatBps(chartPeaks.tx)}
               </span>
               <span>/</span>
-              <span className="inline-block min-w-[78px] text-right">
+              <span className="inline-block w-[88px] text-right">
                 ↓ {formatBps(chartPeaks.rx)}
               </span>
             </span>
           </div>
 
-          <div className="u5-swap" aria-busy={historyLoading}>
+          <div className="u5-swap h-[244px] shrink-0" aria-busy={historyLoading}>
             <DualBarChart
               data={chartSeries}
               height={244}
