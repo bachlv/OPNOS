@@ -87,8 +87,8 @@ export function InterfacesView({
     <div className="flex flex-col gap-6">
       {/* Header & Range Control */}
       <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3 whitespace-nowrap">
             <h1 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
               Interfaces
             </h1>
@@ -105,7 +105,7 @@ export function InterfacesView({
           />
         </div>
 
-        {/* Flat Interface Switcher Pills */}
+        {/* Flat Interface Switcher Pills (fixed-width rate slots prevent pill reflow on 1s ticks) */}
         <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Network interfaces">
           {interfaces.map((iface) => {
             const selected = iface.iface === activeIface;
@@ -116,7 +116,7 @@ export function InterfacesView({
                 role="tab"
                 aria-selected={selected}
                 onClick={() => onSelectIface(iface.iface)}
-                className="inline-flex items-center gap-2 rounded-[var(--u5-r-sm)] px-2.5 py-1.5 text-[12px] font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-[var(--u5-r-sm)] px-2.5 py-1.5 text-[12px] font-medium transition cursor-pointer"
                 style={{
                   backgroundColor: selected ? "var(--u5-selected)" : "var(--u5-subtle)",
                   color: selected ? "var(--u5-blue)" : "var(--u5-ink-2)",
@@ -126,7 +126,7 @@ export function InterfacesView({
                 <span className={selected ? "font-semibold" : "text-[var(--u5-ink)]"}>
                   {iface.label}
                 </span>
-                <span className="u5-mono text-[11px] opacity-70">
+                <span className="u5-mono inline-block w-[72px] text-right text-[11px] opacity-70">
                   {formatBps(iface.rx_bps + iface.tx_bps)}
                 </span>
               </button>
@@ -136,9 +136,10 @@ export function InterfacesView({
       </div>
 
       {/* Hero Mirrored Vertical Bar Histogram (Flat, No Heavy Card Box) */}
-      <section className="flex flex-col gap-3 border-t border-[var(--u5-hairline)] pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+      <section className="flex flex-col gap-2 border-t border-[var(--u5-hairline)] pt-4">
+        {/* Row 1: Stable Interface Identity & Total */}
+        <div className="flex items-center justify-between gap-3 whitespace-nowrap">
+          <div className="flex min-w-0 items-center gap-2.5">
             <StatusDot tone={activeMeta?.link_up ? "ok" : "bad"} size="xs" />
             <h2 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
               {activeMeta ? activeMeta.label : activeIface}
@@ -148,27 +149,38 @@ export function InterfacesView({
                 {activeMeta.iface}
               </span>
             )}
-            {activeMeta && (
-              <span className="u5-mono text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-2)]">
-                Total{" "}
-                <strong className="font-medium text-[var(--u5-ink)]">
-                  {formatGb(activeMeta.rx_bytes_total + activeMeta.tx_bytes_total)}
-                </strong>
-              </span>
-            )}
-            <span className="u5-mono inline-flex items-center gap-3 text-[length:var(--u5-fs-sm)] font-medium">
-              <span className="text-[var(--rate-up)]">
-                ↑ {activeMeta ? formatBps(activeMeta.tx_bps) : "—"}
-              </span>
-              <span className="text-[var(--rate-down)]">
-                ↓ {activeMeta ? formatBps(activeMeta.rx_bps) : "—"}
-              </span>
+          </div>
+          {activeMeta && (
+            <span className="u5-mono text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-2)]">
+              Total{" "}
+              <strong className="inline-block min-w-[54px] text-right font-medium text-[var(--u5-ink)]">
+                {formatGb(activeMeta.rx_bytes_total + activeMeta.tx_bytes_total)}
+              </strong>
+            </span>
+          )}
+        </div>
+
+        {/* Row 2: Fixed-Width Live Rates & Peak Summary */}
+        <div className="u5-mono flex items-center justify-between gap-3 whitespace-nowrap">
+          <div className="inline-grid grid-cols-[96px_96px] gap-2 text-[length:var(--u5-fs-sm)] font-medium">
+            <span className="text-[var(--rate-up)]">
+              ↑ {activeMeta ? formatBps(activeMeta.tx_bps) : "—"}
+            </span>
+            <span className="text-[var(--rate-down)]">
+              ↓ {activeMeta ? formatBps(activeMeta.rx_bps) : "—"}
             </span>
           </div>
 
-          <div className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
-            Peak ↑ {formatBps(peaks.tx)} / ↓ {formatBps(peaks.rx)}
-          </div>
+          <span className="hidden text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)] sm:inline-flex sm:items-center sm:gap-1">
+            <span>Peak</span>
+            <span className="inline-block min-w-[78px] text-right">
+              ↑ {formatBps(peaks.tx)}
+            </span>
+            <span>/</span>
+            <span className="inline-block min-w-[78px] text-right">
+              ↓ {formatBps(peaks.rx)}
+            </span>
+          </span>
         </div>
 
         <div className="u5-swap" aria-busy={historyLoading}>
@@ -245,7 +257,17 @@ export function InterfacesView({
           </span>
         </div>
         <div className="overflow-x-auto">
-          <table className="u5-table">
+          <table className="u5-table table-fixed">
+            <colgroup>
+              <col style={{ width: "22%" }} />
+              <col style={{ width: "8%" }} />
+              <col style={{ width: "12%" }} />
+              <col style={{ width: "13%" }} />
+              <col style={{ width: "13%" }} />
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "10%" }} />
+            </colgroup>
             <thead>
               <tr>
                 <th>Interface</th>
@@ -295,19 +317,19 @@ export function InterfacesView({
                         height={22}
                       />
                     </td>
-                    <td className="u5-mono text-right font-medium text-[var(--rate-up)]">
+                    <td className="u5-mono whitespace-nowrap text-right font-medium text-[var(--rate-up)]">
                       ↑ {formatBps(iface.tx_bps)}
                     </td>
-                    <td className="u5-mono text-right font-medium text-[var(--rate-down)]">
+                    <td className="u5-mono whitespace-nowrap text-right font-medium text-[var(--rate-down)]">
                       ↓ {formatBps(iface.rx_bps)}
                     </td>
-                    <td className="u5-mono text-right text-[var(--u5-ink-2)]">
+                    <td className="u5-mono whitespace-nowrap text-right text-[var(--u5-ink-2)]">
                       {formatPps(iface.rx_pps + iface.tx_pps)}
                     </td>
-                    <td className="u5-mono text-right text-[var(--u5-ink-2)]">
+                    <td className="u5-mono whitespace-nowrap text-right text-[var(--u5-ink-2)]">
                       {formatGb(iface.rx_bytes_total + iface.tx_bytes_total)}
                     </td>
-                    <td className="u5-mono text-right">
+                    <td className="u5-mono whitespace-nowrap text-right">
                       <span
                         style={{
                           color:

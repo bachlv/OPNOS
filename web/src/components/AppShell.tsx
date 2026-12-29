@@ -128,13 +128,17 @@ export function AppShell({
             <button
               type="button"
               onClick={() => onSelectSection("overview")}
-              className="u5-mono mr-2 hidden items-center gap-1.5 text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)] transition-colors hover:text-[var(--u5-ink)] sm:inline-flex"
+              className="u5-mono mr-2 hidden items-center gap-1.5 whitespace-nowrap text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)] transition-colors hover:text-[var(--u5-ink)] sm:inline-flex"
               title="Live CPU and memory"
             >
               {isLive && !paused && <StatusDot tone="ok" size="xs" />}
-              {cpuStr && <span>CPU {cpuStr}</span>}
+              {cpuStr && (
+                <span>
+                  CPU <span className="inline-block w-[42px] text-right">{cpuStr}</span>
+                </span>
+              )}
               {cpuStr && memStr && <span className="opacity-50">·</span>}
-              {memStr && <span>{memStr}</span>}
+              {memStr && <span className="inline-block min-w-[98px] text-right">{memStr}</span>}
             </button>
           )}
 

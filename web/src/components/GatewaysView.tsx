@@ -58,8 +58,8 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
   return (
     <div className="flex flex-col gap-6">
       {/* Header & Source Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3 whitespace-nowrap">
           <h1 className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
             Gateways &amp; WAN Probes
           </h1>
@@ -82,7 +82,7 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
 
       {/* Flat Hairline 4-Column Summary */}
       <div className="grid grid-cols-2 gap-6 border-y border-[var(--u5-hairline)] py-4 sm:grid-cols-4">
-        <div>
+        <div className="whitespace-nowrap">
           <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Healthy gateways</div>
           <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
             {summary.up}
@@ -91,19 +91,19 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
             </span>
           </div>
         </div>
-        <div>
+        <div className="whitespace-nowrap">
           <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Average RTT</div>
           <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
             {summary.avgRtt !== null ? formatRtt(summary.avgRtt) : "—"}
           </div>
         </div>
-        <div>
+        <div className="whitespace-nowrap">
           <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Peak jitter</div>
           <div className="u5-mono mt-0.5 text-[20px] font-semibold text-[var(--u5-ink)]">
             {summary.maxJitter !== null ? formatRtt(summary.maxJitter) : "—"}
           </div>
         </div>
-        <div>
+        <div className="whitespace-nowrap">
           <div className="text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">Max packet loss</div>
           <div
             className="u5-mono mt-0.5 text-[20px] font-semibold"
@@ -183,7 +183,7 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
                 </div>
 
                 {/* Flat Key-Value Metrics Row */}
-                <div className="u5-mono grid grid-cols-3 gap-3">
+                <div className="u5-mono grid grid-cols-3 gap-3 whitespace-nowrap">
                   <div>
                     <div className="font-sans text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
                       RTT
@@ -222,7 +222,7 @@ export function GatewaysView({ gateways, liveHistory }: GatewaysViewProps) {
 
                 {/* Live RTT Sparkline */}
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                  <div className="flex items-center justify-between gap-2 whitespace-nowrap text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
                     <span>2m live RTT</span>
                     {minRtt !== null && avgRtt !== null && maxRtt !== null && (
                       <span className="u5-mono">

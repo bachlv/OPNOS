@@ -242,8 +242,8 @@ export function DevicesView({
                           )}
                         </div>
                       </td>
-                      <td className="u5-mono text-[var(--u5-ink-2)]">{dev.mac}</td>
-                      <td className="u5-mono text-[var(--u5-ink-2)]">
+                      <td className="u5-mono whitespace-nowrap text-[var(--u5-ink-2)]">{dev.mac}</td>
+                      <td className="u5-mono whitespace-nowrap text-[var(--u5-ink-2)]">
                         {formatLeaseExpiry(dev.lease_expiry_unix)}
                       </td>
                       <td className="text-right">

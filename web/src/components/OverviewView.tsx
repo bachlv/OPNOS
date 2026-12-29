@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Globe, Shield } from "lucide-react";
 import {
   formatBps,
+  formatBpsCompact,
   formatGb,
   formatMemGbPair,
   formatRtt,
@@ -401,12 +402,16 @@ export function OverviewView({
                 <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">
                   CPU / memory
                 </span>
-                <span className="u5-mono whitespace-nowrap font-medium text-[var(--u5-ink)]">
-                  {system ? `${system.cpu_total_pct.toFixed(1)}%` : "—"}{" "}
-                  <span className="text-[var(--u5-ink-3)]">·</span>{" "}
-                  {system
-                    ? formatMemGbPair(system.mem_used_bytes, system.mem_total_bytes)
-                    : "—"}
+                <span className="u5-mono inline-flex items-center justify-end gap-1 whitespace-nowrap font-medium text-[var(--u5-ink)]">
+                  <span className="inline-block w-[40px] text-right">
+                    {system ? `${system.cpu_total_pct.toFixed(1)}%` : "—"}
+                  </span>
+                  <span className="text-[var(--u5-ink-3)]">·</span>
+                  <span className="inline-block min-w-[92px] text-right">
+                    {system
+                      ? formatMemGbPair(system.mem_used_bytes, system.mem_total_bytes)
+                      : "—"}
+                  </span>
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 py-[3px]">
@@ -461,12 +466,12 @@ export function OverviewView({
                         {iface.iface}
                       </span>
                     </span>
-                    <span className="u5-mono shrink-0 text-[length:var(--u5-fs-xs)]">
+                    <span className="u5-mono inline-grid shrink-0 grid-cols-[58px_58px] gap-1 text-right whitespace-nowrap text-[length:var(--u5-fs-xs)]">
                       <span className="text-[var(--rate-up)]">
-                        ↑ {formatBps(iface.tx_bps)}
-                      </span>{" "}
+                        ↑ {formatBpsCompact(iface.tx_bps)}
+                      </span>
                       <span className="text-[var(--rate-down)]">
-                        ↓ {formatBps(iface.rx_bps)}
+                        ↓ {formatBpsCompact(iface.rx_bps)}
                       </span>
                     </span>
                   </button>
@@ -503,15 +508,15 @@ export function OverviewView({
           </div>
 
           <div className="flex flex-col text-[length:var(--u5-fs-sm)]">
-            <div className="flex items-center justify-between py-0.5">
-              <span className="text-[var(--u5-ink-2)]">Session traffic</span>
-              <span className="u5-mono font-medium text-[var(--u5-ink)]">
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">Session traffic</span>
+              <span className="u5-mono whitespace-nowrap font-medium text-[var(--u5-ink)]">
                 {formatGb(wanSessionTotal)}
               </span>
             </div>
-            <div className="flex items-center justify-between py-0.5">
-              <span className="text-[var(--u5-ink-2)]">Live rate</span>
-              <span className="u5-mono inline-flex items-center gap-2 font-medium">
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">Live rate</span>
+              <span className="u5-mono inline-grid grid-cols-[88px_88px] gap-1 text-right whitespace-nowrap font-medium">
                 <span className="text-[var(--rate-up)]">
                   ↑ {formatBps(wanIface?.tx_bps ?? 0)}
                 </span>
@@ -520,9 +525,9 @@ export function OverviewView({
                 </span>
               </span>
             </div>
-            <div className="flex items-center justify-between py-0.5">
-              <span className="text-[var(--u5-ink-2)]">Peak bandwidth</span>
-              <span className="u5-mono text-[var(--u5-ink-2)]">
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <span className="shrink-0 whitespace-nowrap text-[var(--u5-ink-2)]">Peak bandwidth</span>
+              <span className="u5-mono whitespace-nowrap text-[var(--u5-ink-2)]">
                 ↓ {formatBps(wanPeaks.rx)}
               </span>
             </div>
@@ -587,7 +592,7 @@ export function OverviewView({
                       <GatewayVendorIcon name={gw.name} source={gw.source} size={16} />
                     </div>
                     <span
-                      className={`u5-mono text-[length:var(--u5-fs-xs)] font-medium leading-none ${toneCls}`}
+                      className={`u5-mono whitespace-nowrap text-[length:var(--u5-fs-xs)] font-medium leading-none ${toneCls}`}
                     >
                       {msText}
                     </span>
@@ -642,40 +647,29 @@ export function OverviewView({
       {/* ==================== RIGHT MAIN CANVAS (Flat, Hairline Dividers, Zero Heavy Boxes) ==================== */}
       <div className="u5-pane-scroll flex min-h-0 min-w-0 flex-col justify-start gap-6 bg-[var(--u5-canvas)] px-5 py-4 lg:gap-7 lg:px-7 lg:py-5">
         {/* HERO: Live Internet Throughput Mirrored Vertical Bar Histogram */}
-        <section className="flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
+        <section className="flex flex-col gap-2">
+          {/* Row 1: Title + Total + Stable Controls (no content-dependent flex-wrap jitter) */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3 whitespace-nowrap">
               <span className="text-[length:var(--u5-fs-md)] font-semibold text-[var(--u5-ink)]">
                 Live internet throughput
               </span>
               <span className="u5-mono text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-2)]">
                 Total{" "}
-                <strong className="font-medium text-[var(--u5-ink)]">
+                <strong className="inline-block min-w-[54px] font-medium text-[var(--u5-ink)]">
                   {formatGb(activeSessionTotal)}
                 </strong>
               </span>
-              <span className="u5-mono inline-flex items-center gap-3 text-[length:var(--u5-fs-sm)] font-medium">
-                <span className="text-[var(--rate-up)]">
-                  ↑ {formatBps(activeChartIface?.tx_bps ?? 0)}
-                </span>
-                <span className="text-[var(--rate-down)]">
-                  ↓ {formatBps(activeChartIface?.rx_bps ?? 0)}
-                </span>
-              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="u5-mono hidden whitespace-nowrap text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)] xl:inline">
-                Peak ↑ {formatBps(chartPeaks.tx)} / ↓ {formatBps(chartPeaks.rx)}
-              </span>
-
+            <div className="flex shrink-0 items-center gap-2">
               {/* Compact Interface Selector */}
               {interfaces.length > 0 && (
                 <select
                   aria-label="Select throughput interface"
                   value={activeChartIface?.iface ?? "pppoe0"}
                   onChange={(e) => onSelectIface(e.target.value)}
-                  className="u5-mono h-[28px] rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] px-2 text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-ink)] outline-none transition hover:border-[var(--u5-border-strong)] focus:border-[var(--u5-blue)] cursor-pointer"
+                  className="u5-mono h-[28px] w-[122px] shrink-0 rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] px-2 text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-ink)] outline-none transition hover:border-[var(--u5-border-strong)] focus:border-[var(--u5-blue)] cursor-pointer"
                 >
                   {interfaces.map((i) => (
                     <option key={i.iface} value={i.iface}>
@@ -693,6 +687,29 @@ export function OverviewView({
                 onChange={onChangeRange}
               />
             </div>
+          </div>
+
+          {/* Row 2: Dedicated Fixed-Width Live Rates & Peak Summary (zero horizontal/vertical shift) */}
+          <div className="u5-mono flex items-center justify-between gap-3 whitespace-nowrap">
+            <div className="inline-grid grid-cols-[98px_98px] gap-2 text-[length:var(--u5-fs-sm)] font-medium">
+              <span className="text-[var(--rate-up)]">
+                ↑ {formatBps(activeChartIface?.tx_bps ?? 0)}
+              </span>
+              <span className="text-[var(--rate-down)]">
+                ↓ {formatBps(activeChartIface?.rx_bps ?? 0)}
+              </span>
+            </div>
+
+            <span className="hidden text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)] sm:inline-flex sm:items-center sm:gap-1">
+              <span>Peak</span>
+              <span className="inline-block min-w-[78px] text-right">
+                ↑ {formatBps(chartPeaks.tx)}
+              </span>
+              <span>/</span>
+              <span className="inline-block min-w-[78px] text-right">
+                ↓ {formatBps(chartPeaks.rx)}
+              </span>
+            </span>
           </div>
 
           <div className="u5-swap" aria-busy={historyLoading}>
@@ -782,6 +799,12 @@ export function OverviewView({
 
             <div className="overflow-x-auto">
               <table className="u5-table">
+                <colgroup>
+                  <col style={{ width: "30%" }} />
+                  <col style={{ width: "20%" }} />
+                  <col style={{ width: "40%" }} />
+                  <col style={{ width: "10%" }} />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Interface</th>
@@ -819,11 +842,13 @@ export function OverviewView({
                           />
                         </td>
                         <td className="u5-mono !py-2 text-right whitespace-nowrap">
-                          <span className="text-[var(--rate-up)]">
-                            ↑ {formatBps(iface.tx_bps)}
-                          </span>
-                          <span className="ml-2 text-[var(--rate-down)]">
-                            ↓ {formatBps(iface.rx_bps)}
+                          <span className="inline-grid grid-cols-[84px_84px] gap-2 text-right">
+                            <span className="text-[var(--rate-up)]">
+                              ↑ {formatBps(iface.tx_bps)}
+                            </span>
+                            <span className="text-[var(--rate-down)]">
+                              ↓ {formatBps(iface.rx_bps)}
+                            </span>
                           </span>
                         </td>
                         <td className="u5-mono !py-2 text-right">
@@ -942,9 +967,9 @@ export function OverviewView({
                         </div>
                       </div>
 
-                      <div className="u5-mono flex shrink-0 items-center gap-2.5 text-right">
+                      <div className="u5-mono flex shrink-0 items-center gap-2.5 whitespace-nowrap text-right">
                         <span
-                          className="text-[length:var(--u5-fs-sm)] font-medium"
+                          className="inline-block min-w-[56px] text-right text-[length:var(--u5-fs-sm)] font-medium"
                           style={{
                             color: isDown
                               ? "var(--u5-bad)"
