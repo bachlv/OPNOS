@@ -169,6 +169,36 @@
     background: color-mix(in srgb, var(--u5-ink-3) 35%, transparent);
   }
 
+  /* Subtle internal scrollbar for fixed-height split panels (Active connections / Live DNS) */
+  .u5-card-scroll {
+    -webkit-overflow-scrolling: touch;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--u5-ink-3) 26%, transparent) transparent;
+  }
+
+  .u5-card-scroll:hover {
+    scrollbar-color: color-mix(in srgb, var(--u5-ink-3) 44%, transparent) transparent;
+  }
+
+  .u5-card-scroll::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  .u5-card-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .u5-card-scroll::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--u5-ink-3) 24%, transparent);
+    border-radius: 9999px;
+  }
+
+  .u5-card-scroll:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--u5-ink-3) 44%, transparent);
+  }
+
   /* Open Editorial Flat Page Workspace (Subpages) */
   .u5-page {
     width: 100%;

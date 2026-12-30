@@ -233,10 +233,10 @@ export function ClientLivePanel({
   const primaryIp = device.ipv4s[0] ?? device.ipv6s[0] ?? device.mac;
 
   return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-4">
+    <div className="grid grid-cols-1 gap-3 lg:h-[calc(100dvh-268px)] lg:min-h-[420px] lg:grid-cols-12 lg:grid-rows-1 lg:gap-4">
       {/* Left Column: Active connections (5 cols on desktop) */}
-      <section className="u5-m-card flex flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-5">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
+      <section className="u5-m-card flex min-h-0 max-h-[65dvh] flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-5 lg:h-full lg:max-h-none">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
           <div className="flex items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
             <Activity size={14} className="shrink-0 text-[var(--u5-blue)]" />
             <span>Active connections</span>
@@ -246,12 +246,13 @@ export function ClientLivePanel({
           </div>
         </div>
 
-        {flows.length === 0 ? (
-          <div className="px-4 py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
-            {flowsReady ? "No active connections right now" : "Loading connections…"}
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--u5-hairline)]">
+        <div className="u5-card-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {flows.length === 0 ? (
+            <div className="px-4 py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
+              {flowsReady ? "No active connections right now" : "Loading connections…"}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--u5-hairline)]">
             {flows.slice(0, MAX_UI_FLOWS).map((f) => {
               const destLabel =
                 f.remote_port > 0
@@ -309,13 +310,14 @@ export function ClientLivePanel({
                 </div>
               );
             })}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Right Column: Live DNS (7 cols on desktop) */}
-      <section className="u5-m-card flex flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-7">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
+      <section className="u5-m-card flex min-h-0 max-h-[65dvh] flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-7 lg:h-full lg:max-h-none">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
           <div className="flex items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
@@ -354,7 +356,7 @@ export function ClientLivePanel({
         </div>
 
         {/* Search filter row */}
-        <div className="border-b border-[var(--u5-hairline)] px-4 py-2">
+        <div className="shrink-0 border-b border-[var(--u5-hairline)] px-4 py-2">
           <div className="flex items-center gap-2 text-[length:var(--u5-fs-sm)]">
             <Search size={14} className="shrink-0 text-[var(--u5-ink-3)]" />
             <input
@@ -378,16 +380,17 @@ export function ClientLivePanel({
           </div>
         </div>
 
-        {filteredDnsRows.length === 0 ? (
-          <div className="px-4 py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
-            {dnsReady
-              ? dnsFilter.trim()
-                ? "No matching DNS queries"
-                : `Waiting for DNS queries from ${primaryIp}…`
-              : "Connecting…"}
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--u5-hairline)]">
+        <div className="u5-card-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {filteredDnsRows.length === 0 ? (
+            <div className="px-4 py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
+              {dnsReady
+                ? dnsFilter.trim()
+                  ? "No matching DNS queries"
+                  : `Waiting for DNS queries from ${primaryIp}…`
+                : "Connecting…"}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--u5-hairline)]">
             {filteredDnsRows.map((row) => {
               const meta = dnsResultMeta(row.result);
               const badgeTitle =
@@ -441,8 +444,9 @@ export function ClientLivePanel({
                 </div>
               );
             })}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );
