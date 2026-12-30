@@ -155,7 +155,7 @@ export function App() {
         section: "clients",
         zone: route.zone,
         mac: route.mac,
-        tab: tab === "live" ? "live" : undefined,
+        tab: tab === "activity" ? "activity" : undefined,
       });
     },
     [navigate, route.mac, route.zone],

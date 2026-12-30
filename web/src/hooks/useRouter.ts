@@ -35,7 +35,9 @@ function parseLocation(loc: Location): {
   const mac = params.get("mac")?.trim() || undefined;
   const zone = params.get("zone")?.trim() || undefined;
   const rawTab = params.get("tab")?.trim().toLowerCase();
-  const tab: ClientDetailTab | undefined = rawTab === "live" ? "live" : undefined;
+  const isLiveAlias = rawTab === "live";
+  const tab: ClientDetailTab | undefined =
+    rawTab === "activity" || isLiveAlias ? "activity" : undefined;
 
   switch (rawPath) {
     case "/":
@@ -45,7 +47,11 @@ function parseLocation(loc: Location): {
     case "/gateways":
       return { route: { section: "gateways" }, unknownPath: false, canonicalize: false };
     case "/clients":
-      return { route: { section: "clients", mac, zone, tab: mac ? tab : undefined }, unknownPath: false, canonicalize: false };
+      return {
+        route: { section: "clients", mac, zone, tab: mac ? tab : undefined },
+        unknownPath: false,
+        canonicalize: Boolean(mac && isLiveAlias),
+      };
     case "/devices":
       return { route: { section: "clients", mac, zone, tab: mac ? tab : undefined }, unknownPath: false, canonicalize: true };
     default:
@@ -66,8 +72,8 @@ export function buildRouteUrl(route: AppRoute): string {
   if ((route.section === "clients" || route.section === "overview") && route.mac) {
     params.set("mac", route.mac);
   }
-  if (route.section === "clients" && route.mac && route.tab === "live") {
-    params.set("tab", "live");
+  if (route.section === "clients" && route.mac && route.tab === "activity") {
+    params.set("tab", "activity");
   }
 
   const query = params.toString();

@@ -134,7 +134,7 @@ export interface ClientHistoryResponse {
   points: ClientHistoryPoint[];
 }
 
-export type ClientDetailTab = "overview" | "live";
+export type ClientDetailTab = "overview" | "activity";
 
 export type ConnectionAction = "vpn" | "direct" | "local" | string;
 

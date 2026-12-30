@@ -288,7 +288,7 @@ export function ClientDetailView({
         </div>
       </div>
 
-      {/* Underline Tab Bar (Overview | Live DNS) — exact HomeLab OS style */}
+      {/* Underline Tab Bar (Overview | Activity) — exact HomeLab OS style */}
       <div className="border-b border-[var(--u5-hairline)]">
         <div
           role="tablist"
@@ -298,7 +298,7 @@ export function ClientDetailView({
           {(
             [
               { id: "overview" as const, label: "Overview" },
-              { id: "live" as const, label: "Live DNS" },
+              { id: "activity" as const, label: "Activity" },
             ] as const
           ).map((t) => {
             const active = tab === t.id;
@@ -315,7 +315,7 @@ export function ClientDetailView({
                     : "text-[var(--u5-ink-3)] hover:text-[var(--u5-ink)]"
                 }`}
               >
-                {t.id === "live" && (
+                {t.id === "activity" && (
                   <span
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 rounded-full ${
@@ -324,7 +324,7 @@ export function ClientDetailView({
                   />
                 )}
                 <span>{t.label}</span>
-                {t.id === "live" && device.active_flows > 0 && (
+                {t.id === "activity" && device.active_flows > 0 && (
                   <span className="u5-mono rounded bg-[var(--u5-subtle)] px-1.5 py-0.5 text-[length:var(--u5-fs-xs)] font-normal text-[var(--u5-ink-3)]">
                     {device.active_flows}
                   </span>
@@ -341,7 +341,7 @@ export function ClientDetailView({
         </div>
       </div>
 
-      {tab === "live" ? (
+      {tab === "activity" ? (
         <ClientLivePanel
           device={device}
           subscribeClientFlows={subscribeClientFlows}
