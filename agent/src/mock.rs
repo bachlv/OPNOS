@@ -2,15 +2,18 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opnsense_shared::{
-    ClientTrafficSample, ClientTrafficSeed, DeviceInfo, DeviceStatus, GatewayHealth,
-    GatewaySource, GatewayStatus, HelloPayload, InterfaceRate, SystemSnapshot,
+    ActiveConnection, ClientTrafficSample, ClientTrafficSeed, DeviceInfo, DeviceStatus,
+    DnsQueryEvent, GatewayHealth, GatewaySource, GatewayStatus, HelloPayload, InterfaceRate,
+    SystemSnapshot,
 };
 
 pub struct MockCollector {
     tick_num: u64,
     traffic_tick: u64,
+    dns_tick: u64,
     boot_time_unix: i64,
     totals: HashMap<String, (u64, u64, u64, u64)>,
+    flow_totals: HashMap<String, u64>,
     seeded: bool,
 }
 
@@ -20,8 +23,10 @@ impl MockCollector {
         Self {
             tick_num: 0,
             traffic_tick: 0,
+            dns_tick: 0,
             boot_time_unix: now - (4 * 86_400 + 13 * 3600 + 27 * 60),
             totals: HashMap::new(),
+            flow_totals: HashMap::new(),
             seeded: false,
         }
     }
@@ -423,6 +428,440 @@ impl MockCollector {
                 }
             })
             .collect()
+    }
+
+    /// Generates realistic, RFC-safe active connections per mock client (RFC 5737 / RFC 1918 only).
+    pub fn collect_client_flows(&mut self, dt_secs: f64) -> Vec<ActiveConnection> {
+        let t = self.traffic_tick as f64;
+        let dt = dt_secs.max(1.0);
+
+        struct MockFlowSpec {
+            id: &'static str,
+            client_mac: &'static str,
+            client_ip: &'static str,
+            remote_ip: &'static str,
+            remote_port: u16,
+            destination: &'static str,
+            protocol: &'static str,
+            egress: &'static str,
+            action: &'static str,
+            state: &'static str,
+            base_rx: f64,
+            base_tx: f64,
+            seed_bytes: u64,
+            base_age: u64,
+        }
+
+        const SPECS: &[MockFlowSpec] = &[
+            // studio-mac
+            MockFlowSpec {
+                id: "mock0101:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "198.51.100.25",
+                remote_port: 443,
+                destination: "www.figma.com",
+                protocol: "TCP/TLS",
+                egress: "ProtonSG",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 920_000.0,
+                base_tx: 185_000.0,
+                seed_bytes: 18_400_000,
+                base_age: 1420,
+            },
+            MockFlowSpec {
+                id: "mock0102:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "198.51.100.34",
+                remote_port: 443,
+                destination: "objects.githubusercontent.com",
+                protocol: "TCP/TLS",
+                egress: "ProtonSG",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 640_000.0,
+                base_tx: 48_000.0,
+                seed_bytes: 9_600_000,
+                base_age: 315,
+            },
+            MockFlowSpec {
+                id: "mock0103:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "192.168.20.10",
+                remote_port: 445,
+                destination: "media.home.example",
+                protocol: "TCP",
+                egress: "Local (NAS)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 1_850_000.0,
+                base_tx: 420_000.0,
+                seed_bytes: 142_000_000,
+                base_age: 4820,
+            },
+            MockFlowSpec {
+                id: "mock0104:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "203.0.113.42",
+                remote_port: 443,
+                destination: "open.spotify.com",
+                protocol: "UDP/QUIC",
+                egress: "WAN",
+                action: "direct",
+                state: "ESTABLISHED",
+                base_rx: 145_000.0,
+                base_tx: 14_000.0,
+                seed_bytes: 4_850_000,
+                base_age: 2640,
+            },
+            MockFlowSpec {
+                id: "mock0105:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "198.51.100.14",
+                remote_port: 443,
+                destination: "www.wikipedia.org",
+                protocol: "TCP/TLS",
+                egress: "WAN",
+                action: "direct",
+                state: "ESTABLISHED",
+                base_rx: 28_000.0,
+                base_tx: 6_500.0,
+                seed_bytes: 820_000,
+                base_age: 92,
+            },
+            MockFlowSpec {
+                id: "mock0106:aa01",
+                client_mac: "00:00:5e:00:53:01",
+                client_ip: "192.168.10.20",
+                remote_ip: "192.168.40.10",
+                remote_port: 22,
+                destination: "pve-node1.home.example",
+                protocol: "TCP/SSH",
+                egress: "Local (PRXMX)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 6_400.0,
+                base_tx: 3_200.0,
+                seed_bytes: 340_000,
+                base_age: 980,
+            },
+            // macbook-pro
+            MockFlowSpec {
+                id: "mock0201:aa02",
+                client_mac: "00:00:5e:00:53:02",
+                client_ip: "192.168.10.42",
+                remote_ip: "198.51.100.34",
+                remote_port: 443,
+                destination: "objects.githubusercontent.com",
+                protocol: "TCP/TLS",
+                egress: "ProtonSG",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 780_000.0,
+                base_tx: 210_000.0,
+                seed_bytes: 12_900_000,
+                base_age: 640,
+            },
+            MockFlowSpec {
+                id: "mock0202:aa02",
+                client_mac: "00:00:5e:00:53:02",
+                client_ip: "192.168.10.42",
+                remote_ip: "192.0.2.88",
+                remote_port: 443,
+                destination: "api.anthropic.com",
+                protocol: "TCP/TLS",
+                egress: "ProtonSG",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 125_000.0,
+                base_tx: 64_000.0,
+                seed_bytes: 3_200_000,
+                base_age: 210,
+            },
+            MockFlowSpec {
+                id: "mock0203:aa02",
+                client_mac: "00:00:5e:00:53:02",
+                client_ip: "192.168.10.42",
+                remote_ip: "192.168.40.15",
+                remote_port: 8123,
+                destination: "ha.home.example",
+                protocol: "TCP",
+                egress: "Local (PRXMX)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 18_500.0,
+                base_tx: 4_200.0,
+                seed_bytes: 1_120_000,
+                base_age: 3600,
+            },
+            MockFlowSpec {
+                id: "mock0204:aa02",
+                client_mac: "00:00:5e:00:53:02",
+                client_ip: "192.168.10.42",
+                remote_ip: "203.0.113.19",
+                remote_port: 443,
+                destination: "cdn.jsdelivr.net",
+                protocol: "UDP/QUIC",
+                egress: "WAN",
+                action: "direct",
+                state: "SINGLE",
+                base_rx: 42_000.0,
+                base_tx: 5_100.0,
+                seed_bytes: 480_000,
+                base_age: 45,
+            },
+            // workstation
+            MockFlowSpec {
+                id: "mock0501:aa05",
+                client_mac: "00:00:5e:00:53:05",
+                client_ip: "192.168.10.84",
+                remote_ip: "192.168.20.10",
+                remote_port: 443,
+                destination: "media.home.example",
+                protocol: "TCP/TLS",
+                egress: "Local (NAS)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 3_400_000.0,
+                base_tx: 1_200_000.0,
+                seed_bytes: 284_000_000,
+                base_age: 5400,
+            },
+            MockFlowSpec {
+                id: "mock0502:aa05",
+                client_mac: "00:00:5e:00:53:05",
+                client_ip: "192.168.10.84",
+                remote_ip: "198.51.100.77",
+                remote_port: 443,
+                destination: "registry-1.docker.io",
+                protocol: "TCP/TLS",
+                egress: "ProtonVN",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 1_450_000.0,
+                base_tx: 95_000.0,
+                seed_bytes: 64_500_000,
+                base_age: 410,
+            },
+            MockFlowSpec {
+                id: "mock0503:aa05",
+                client_mac: "00:00:5e:00:53:05",
+                client_ip: "192.168.10.84",
+                remote_ip: "198.51.100.25",
+                remote_port: 443,
+                destination: "www.figma.com",
+                protocol: "TCP/TLS",
+                egress: "ProtonSG",
+                action: "vpn",
+                state: "ESTABLISHED",
+                base_rx: 210_000.0,
+                base_tx: 48_000.0,
+                seed_bytes: 6_800_000,
+                base_age: 880,
+            },
+            // apple-tv
+            MockFlowSpec {
+                id: "mock0401:aa04",
+                client_mac: "00:00:5e:00:53:04",
+                client_ip: "192.168.10.68",
+                remote_ip: "192.168.20.10",
+                remote_port: 8096,
+                destination: "media.home.example",
+                protocol: "TCP",
+                egress: "Local (NAS)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 2_800_000.0,
+                base_tx: 64_000.0,
+                seed_bytes: 420_000_000,
+                base_age: 1920,
+            },
+            MockFlowSpec {
+                id: "mock0402:aa04",
+                client_mac: "00:00:5e:00:53:04",
+                client_ip: "192.168.10.68",
+                remote_ip: "203.0.113.90",
+                remote_port: 443,
+                destination: "www.youtube.com",
+                protocol: "UDP/QUIC",
+                egress: "WAN",
+                action: "direct",
+                state: "ESTABLISHED",
+                base_rx: 940_000.0,
+                base_tx: 22_000.0,
+                seed_bytes: 38_000_000,
+                base_age: 740,
+            },
+            // backup-nas
+            MockFlowSpec {
+                id: "mock0601:aa06",
+                client_mac: "00:00:5e:00:53:06",
+                client_ip: "192.168.20.10",
+                remote_ip: "192.0.2.44",
+                remote_port: 443,
+                destination: "s3.backup.example",
+                protocol: "TCP/TLS",
+                egress: "WAN",
+                action: "direct",
+                state: "ESTABLISHED",
+                base_rx: 480_000.0,
+                base_tx: 6_200_000.0,
+                seed_bytes: 980_000_000,
+                base_age: 7200,
+            },
+            // smart-hub
+            MockFlowSpec {
+                id: "mock0801:aa08",
+                client_mac: "00:00:5e:00:53:08",
+                client_ip: "192.168.30.15",
+                remote_ip: "192.168.40.15",
+                remote_port: 1883,
+                destination: "ha.home.example",
+                protocol: "TCP",
+                egress: "Local (PRXMX)",
+                action: "local",
+                state: "ESTABLISHED",
+                base_rx: 1_800.0,
+                base_tx: 1_400.0,
+                seed_bytes: 215_000,
+                base_age: 14_400,
+            },
+        ];
+
+        let mut flows: Vec<ActiveConnection> = SPECS
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let phase = t * 0.31 + (idx as f64) * 1.37;
+                let wave = 0.25 + 0.75 * (phase.sin().abs() * 0.65 + (phase * 1.7).cos().abs() * 0.35);
+                let rx_bps = round2(s.base_rx * wave);
+                let tx_bps = round2(s.base_tx * (0.4 + 0.6 * (phase * 0.9).cos().abs()));
+                let rate_bps = round2(rx_bps + tx_bps);
+                let delta_bytes = (rate_bps * dt).round().max(0.0) as u64;
+                let total_bytes = {
+                    let entry = self
+                        .flow_totals
+                        .entry(s.id.to_string())
+                        .or_insert(s.seed_bytes);
+                    *entry = entry.saturating_add(delta_bytes);
+                    *entry
+                };
+
+                ActiveConnection {
+                    id: s.id.to_string(),
+                    client_mac: s.client_mac.to_string(),
+                    client_ip: s.client_ip.to_string(),
+                    remote_ip: s.remote_ip.to_string(),
+                    remote_port: s.remote_port,
+                    destination: s.destination.to_string(),
+                    protocol: s.protocol.to_string(),
+                    egress: s.egress.to_string(),
+                    action: s.action.to_string(),
+                    state: s.state.to_string(),
+                    rate_bps,
+                    rx_bps,
+                    tx_bps,
+                    total_bytes,
+                    age_secs: s.base_age + self.traffic_tick * 2,
+                }
+            })
+            .collect();
+
+        flows.sort_by(|a, b| {
+            a.client_mac
+                .cmp(&b.client_mac)
+                .then_with(|| b.rate_bps.total_cmp(&a.rate_bps))
+                .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+        });
+        flows
+    }
+
+    /// Generates realistic, RFC-safe DNS query events (either an initial startup backfill
+    /// or a small live streaming batch every 2s).
+    pub fn collect_dns_events(&mut self, seed: bool) -> Vec<DnsQueryEvent> {
+        const CLIENTS: &[(&str, &str)] = &[
+            ("00:00:5e:00:53:01", "192.168.10.20"), // studio-mac
+            ("00:00:5e:00:53:02", "192.168.10.42"), // macbook-pro
+            ("00:00:5e:00:53:04", "192.168.10.68"), // apple-tv
+            ("00:00:5e:00:53:05", "192.168.10.84"), // workstation
+            ("00:00:5e:00:53:06", "192.168.20.10"), // backup-nas
+            ("00:00:5e:00:53:08", "192.168.30.15"), // smart-hub
+        ];
+
+        // (query_type, domain, result, answer, blocklist, resolve_ms)
+        const TEMPLATES: &[(&str, &str, &str, Option<&str>, Option<&str>, i32)] = &[
+            ("A", "www.figma.com", "forwarded", Some("198.51.100.25"), None, 21),
+            ("HTTPS", "objects.githubusercontent.com", "cached", Some("198.51.100.34"), None, 1),
+            ("A", "www.wikipedia.org", "forwarded", Some("198.51.100.14"), None, 18),
+            ("A", "media.home.example", "local", Some("192.168.20.10"), None, 0),
+            ("A", "ha.home.example", "local", Some("192.168.40.15"), None, 0),
+            ("A", "open.spotify.com", "cached", Some("203.0.113.42"), None, 1),
+            ("A", "ads.tracker.example", "blocked", None, Some("hagezi-pro"), 0),
+            ("AAAA", "api.github.com", "forwarded", Some("2001:db8:1::34"), None, 24),
+            ("A", "cdn.jsdelivr.net", "cached", Some("203.0.113.19"), None, 1),
+            ("HTTPS", "api.anthropic.com", "forwarded", Some("192.0.2.88"), None, 19),
+            ("A", "telemetry.metrics.example", "blocked", None, Some("oisd-big"), 0),
+            ("A", "pve-node1.home.example", "local", Some("192.168.40.10"), None, 0),
+            ("A", "www.youtube.com", "cached", Some("203.0.113.90"), None, 1),
+            ("AAAA", "www.cloudflare.com", "forwarded", Some("2001:db8:1::11"), None, 12),
+            ("PTR", "10.20.168.192.in-addr.arpa", "local", None, None, 0),
+            ("A", "registry-1.docker.io", "forwarded", Some("198.51.100.77"), None, 27),
+        ];
+
+        let now = now_unix_secs();
+        let mut out = Vec::new();
+
+        if seed {
+            // Seed 6 recent DNS rows per active mock client spanning the last ~55 seconds
+            for step in (0..36_usize).rev() {
+                let (mac, ip) = CLIENTS[step % CLIENTS.len()];
+                let (qtype, domain, result, answer, blocklist, ms) =
+                    TEMPLATES[(step * 3 + step / CLIENTS.len()) % TEMPLATES.len()];
+                out.push(DnsQueryEvent {
+                    seq: 0,
+                    ts_unix: now - (step as i64) * 2,
+                    client_mac: Some(mac.to_string()),
+                    client_ip: ip.to_string(),
+                    query_type: qtype.to_string(),
+                    domain: domain.to_string(),
+                    result: result.to_string(),
+                    answer: answer.map(String::from),
+                    blocklist: blocklist.map(String::from),
+                    rcode: 0,
+                    resolve_ms: ms,
+                });
+            }
+            return out;
+        }
+
+        self.dns_tick += 1;
+        let base = self.dns_tick as usize;
+        // Emit 3 new live DNS events per poll across rotating mock clients
+        for offset in 0..3_usize {
+            let idx = (base * 3 + offset) % CLIENTS.len();
+            let tmpl_idx = (base * 5 + offset * 7) % TEMPLATES.len();
+            let (mac, ip) = CLIENTS[idx];
+            let (qtype, domain, result, answer, blocklist, ms) = TEMPLATES[tmpl_idx];
+            out.push(DnsQueryEvent {
+                seq: 0,
+                ts_unix: now,
+                client_mac: Some(mac.to_string()),
+                client_ip: ip.to_string(),
+                query_type: qtype.to_string(),
+                domain: domain.to_string(),
+                result: result.to_string(),
+                answer: answer.map(String::from),
+                blocklist: blocklist.map(String::from),
+                rcode: 0,
+                resolve_ms: ms,
+            });
+        }
+        out
     }
 }
 

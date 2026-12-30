@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
-use opnsense_shared::{ClientTrafficSample, DeviceInfo};
+use opnsense_shared::{ActiveConnection, ClientTrafficSample, DeviceInfo};
 use tokio::process::Command;
+
+use crate::dns::DnsResolverCache;
+
+pub const MAX_FLOWS_PER_CLIENT: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PfDirection {
@@ -14,8 +18,16 @@ pub enum PfDirection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PfStateEntry {
+    pub proto: String,
     pub direction: PfDirection,
+    pub left_ip: IpAddr,
+    pub left_port: u16,
+    pub nat_orig_ip: Option<IpAddr>,
+    pub nat_orig_port: Option<u16>,
     pub right_ip: IpAddr,
+    pub right_port: u16,
+    pub state: String,
+    pub route_to_iface: Option<String>,
     pub age_secs: u64,
     pub bytes_0: u64,
     pub bytes_1: u64,
@@ -26,8 +38,16 @@ pub struct PfStateEntry {
 
 #[derive(Default)]
 struct PartialState {
+    proto: Option<String>,
     direction: Option<PfDirection>,
+    left_ip: Option<IpAddr>,
+    left_port: u16,
+    nat_orig_ip: Option<IpAddr>,
+    nat_orig_port: Option<u16>,
     right_ip: Option<IpAddr>,
+    right_port: u16,
+    state: Option<String>,
+    route_to_iface: Option<String>,
     age_secs: Option<u64>,
     bytes: Option<(u64, u64)>,
     id: Option<String>,
@@ -39,8 +59,16 @@ impl PartialState {
     fn finalize(self) -> Option<PfStateEntry> {
         let (bytes_0, bytes_1) = self.bytes?;
         Some(PfStateEntry {
+            proto: self.proto?,
             direction: self.direction?,
+            left_ip: self.left_ip?,
+            left_port: self.left_port,
+            nat_orig_ip: self.nat_orig_ip,
+            nat_orig_port: self.nat_orig_port,
             right_ip: self.right_ip?,
+            right_port: self.right_port,
+            state: self.state.unwrap_or_else(|| "ACTIVE".to_string()),
+            route_to_iface: self.route_to_iface,
             age_secs: self.age_secs.unwrap_or(0),
             bytes_0,
             bytes_1,
@@ -51,61 +79,190 @@ impl PartialState {
     }
 }
 
-/// Extracts an `IpAddr` from a FreeBSD `pfctl -ss -vv` endpoint token:
+/// Extracts `(IpAddr, port)` from a FreeBSD `pfctl -ss -vv` endpoint token:
 /// - IPv4 with port: `192.168.10.42:50228`
-/// - IPv4 bare (ICMP): `192.168.10.42`
+/// - IPv4 bare (ICMP): `192.168.10.42` -> port `0`
 /// - IPv6 with port: `2001:db8:20::42[56710]`
 /// - IPv6 bracketed with port: `[2001:db8:20::42]:56710`
-/// - IPv6 bare (ICMPv6): `2001:db8:20::42`
+/// - IPv6 bare (ICMPv6): `2001:db8:20::42` -> port `0`
 /// - Optional `%iface` scope zone is stripped.
-pub fn parse_endpoint_ip(token: &str) -> Option<IpAddr> {
-    let raw = token.trim().trim_end_matches(',');
+pub fn parse_endpoint(token: &str) -> Option<(IpAddr, u16)> {
+    let raw = token
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches([',', ')']);
     if raw.is_empty() {
         return None;
     }
 
     // Handle bracketed IPv6 `[addr]:port`
     if let Some(rest) = raw.strip_prefix('[') {
-        if let Some((ip_part, _)) = rest.split_once(']') {
+        if let Some((ip_part, after)) = rest.split_once(']') {
             let ip_part = ip_part.split('%').next().unwrap_or(ip_part);
-            return ip_part.parse::<IpAddr>().ok();
+            let ip = ip_part.parse::<IpAddr>().ok()?;
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(0);
+            return Some((ip, port));
         }
     }
 
     // Handle FreeBSD pfctl IPv6 `addr[port]` (or IPv4 `addr[id]`)
-    if let Some((before_bracket, _)) = raw.split_once('[') {
+    if let Some((before_bracket, after_bracket)) = raw.split_once('[') {
         let ip_part = before_bracket.split('%').next().unwrap_or(before_bracket);
-        return ip_part.parse::<IpAddr>().ok();
+        let ip = ip_part.parse::<IpAddr>().ok()?;
+        let port = after_bracket
+            .trim_end_matches(']')
+            .parse::<u16>()
+            .unwrap_or(0);
+        return Some((ip, port));
     }
 
     // Try direct parse (handles bare IPv4 and bare IPv6)
     let without_scope = raw.split('%').next().unwrap_or(raw);
     if let Ok(ip) = without_scope.parse::<IpAddr>() {
-        return Some(ip);
+        return Some((ip, 0));
     }
 
     // Handle IPv4 `a.b.c.d:port` (exactly one colon)
     if raw.matches(':').count() == 1 {
-        if let Some((ip_part, _port)) = raw.split_once(':') {
-            return ip_part.parse::<IpAddr>().ok();
+        if let Some((ip_part, port_part)) = raw.split_once(':') {
+            let ip = ip_part.parse::<IpAddr>().ok()?;
+            let port = port_part.parse::<u16>().unwrap_or(0);
+            return Some((ip, port));
         }
     }
 
     None
 }
 
-fn parse_header_line(line: &str) -> Option<(PfDirection, IpAddr)> {
-    let (direction, right_rest) = if let Some((_, rest)) = line.split_once(" <- ") {
-        (PfDirection::In, rest)
-    } else if let Some((_, rest)) = line.split_once(" -> ") {
-        (PfDirection::Out, rest)
+/// Extracts an `IpAddr` from a FreeBSD `pfctl -ss -vv` endpoint token.
+pub fn parse_endpoint_ip(token: &str) -> Option<IpAddr> {
+    parse_endpoint(token).map(|(ip, _)| ip)
+}
+
+fn normalize_pf_state(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "ACTIVE".to_string();
+    }
+    if let Some((a, b)) = trimmed.split_once(':') {
+        let a = a.trim();
+        let b = b.trim();
+        if a == b {
+            return if a == "0" || a.is_empty() {
+                "ACTIVE".to_string()
+            } else {
+                a.to_string()
+            };
+        }
+        if (a == "NO_TRAFFIC" && b == "SINGLE") || (a == "SINGLE" && b == "NO_TRAFFIC") {
+            return "SINGLE".to_string();
+        }
+        if a == "ESTABLISHED" || b == "ESTABLISHED" {
+            return "ESTABLISHED".to_string();
+        }
+        if a == "SYN_SENT" || b == "SYN_SENT" {
+            return "SYN_SENT".to_string();
+        }
+        if a == "TIME_WAIT" || b == "TIME_WAIT" {
+            return "TIME_WAIT".to_string();
+        }
+        if a == "CLOSING" || b == "CLOSING" {
+            return "CLOSING".to_string();
+        }
+        if a == "FIN_WAIT_2" || b == "FIN_WAIT_2" {
+            return "FIN_WAIT_2".to_string();
+        }
+        if a != "NO_TRAFFIC" && !a.is_empty() && a != "0" {
+            return a.to_string();
+        }
+        if b != "NO_TRAFFIC" && !b.is_empty() && b != "0" {
+            return b.to_string();
+        }
+        return "ACTIVE".to_string();
+    }
+    trimmed.to_string()
+}
+
+struct ParsedHeader {
+    proto: String,
+    direction: PfDirection,
+    left_ip: IpAddr,
+    left_port: u16,
+    nat_orig_ip: Option<IpAddr>,
+    nat_orig_port: Option<u16>,
+    right_ip: IpAddr,
+    right_port: u16,
+    state: String,
+}
+
+fn parse_header_line(line: &str) -> Option<ParsedHeader> {
+    let (left_side, direction, right_side) = if let Some((l, r)) = line.split_once(" <- ") {
+        (l, PfDirection::In, r)
+    } else if let Some((l, r)) = line.split_once(" -> ") {
+        (l, PfDirection::Out, r)
     } else {
         return None;
     };
 
-    let right_token = right_rest.split_whitespace().next()?;
-    let right_ip = parse_endpoint_ip(right_token)?;
-    Some((direction, right_ip))
+    let left_tokens: Vec<&str> = left_side.split_whitespace().collect();
+    if left_tokens.len() < 3 {
+        return None;
+    }
+    let proto = left_tokens[1].to_ascii_lowercase();
+    let (left_ip, left_port) = parse_endpoint(left_tokens[2])?;
+    let (nat_orig_ip, nat_orig_port) = if left_tokens.len() >= 4
+        && left_tokens[3].starts_with('(')
+    {
+        match parse_endpoint(left_tokens[3]) {
+            Some((ip, port)) => (Some(ip), Some(port)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+
+    let right_tokens: Vec<&str> = right_side.split_whitespace().collect();
+    let (right_ip, right_port) = parse_endpoint(*right_tokens.first()?)?;
+    let raw_state = right_tokens
+        .iter()
+        .skip(1)
+        .rev()
+        .find(|t| !t.starts_with('('))
+        .copied()
+        .unwrap_or("");
+    let state = normalize_pf_state(raw_state);
+
+    Some(ParsedHeader {
+        proto,
+        direction,
+        left_ip,
+        left_port,
+        nat_orig_ip,
+        nat_orig_port,
+        right_ip,
+        right_port,
+        state,
+    })
+}
+
+/// Parses `route-to: <gw>@<iface>` from a PF detail line if present.
+fn parse_route_to_iface(line: &str) -> Option<String> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for i in 0..tokens.len().saturating_sub(1) {
+        if tokens[i] == "route-to:" || tokens[i] == "reply-to:" {
+            let target = tokens[i + 1].trim_end_matches(',');
+            if let Some((_, iface)) = target.rsplit_once('@') {
+                let iface = iface.trim_end_matches(',');
+                if !iface.is_empty() {
+                    return Some(iface.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Parses `age HH:MM:SS` into total seconds (supports >99 hours like `142:11:37`).
@@ -195,10 +352,17 @@ pub fn parse_pfctl_states(output: &str) -> Vec<PfStateEntry> {
                     entries.push(entry);
                 }
             }
-            if let Some((direction, right_ip)) = parse_header_line(raw_line) {
+            if let Some(hdr) = parse_header_line(raw_line) {
                 current = Some(PartialState {
-                    direction: Some(direction),
-                    right_ip: Some(right_ip),
+                    proto: Some(hdr.proto),
+                    direction: Some(hdr.direction),
+                    left_ip: Some(hdr.left_ip),
+                    left_port: hdr.left_port,
+                    nat_orig_ip: hdr.nat_orig_ip,
+                    nat_orig_port: hdr.nat_orig_port,
+                    right_ip: Some(hdr.right_ip),
+                    right_port: hdr.right_port,
+                    state: Some(hdr.state),
                     ..Default::default()
                 });
             }
@@ -218,6 +382,11 @@ pub fn parse_pfctl_states(output: &str) -> Vec<PfStateEntry> {
         }
         if trimmed.contains("origif:") {
             parse_origif_line(trimmed, state);
+        }
+        if trimmed.contains("route-to:") || trimmed.contains("reply-to:") {
+            if let Some(iface) = parse_route_to_iface(trimmed) {
+                state.route_to_iface = Some(iface);
+            }
         }
     }
 
@@ -288,7 +457,33 @@ impl PfTrafficTracker {
         dt_secs: f64,
         poll_interval_secs: u64,
     ) -> Vec<ClientTrafficSample> {
+        let empty_ifaces = HashMap::new();
+        let (samples, _) = self.process_snapshot_with_flows(
+            states,
+            devices,
+            &empty_ifaces,
+            None,
+            dt_secs,
+            poll_interval_secs,
+        );
+        samples
+    }
+
+    /// Processes a parsed `pfctl -ss -vv` snapshot and returns BOTH per-client aggregate
+    /// traffic samples AND per-client active connections (up to 60 per client, sorted by
+    /// `rate_bps desc, total_bytes desc`) with egress detection and domain resolution.
+    pub fn process_snapshot_with_flows(
+        &mut self,
+        states: &[PfStateEntry],
+        devices: &[DeviceInfo],
+        interface_map: &HashMap<String, String>,
+        dns_cache: Option<&DnsResolverCache>,
+        dt_secs: f64,
+        poll_interval_secs: u64,
+    ) -> (Vec<ClientTrafficSample>, Vec<ActiveConnection>) {
         let ip_map = build_ip_device_map(devices);
+        let ip_zone_map = build_ip_zone_map(devices);
+        let outbound_egress = build_outbound_egress_map(states);
         let dt = dt_secs.max(0.1);
         let is_first_poll = !self.initialized;
         self.initialized = true;
@@ -297,6 +492,7 @@ impl PfTrafficTracker {
             HashMap::with_capacity(states.len());
         // mac -> (delta_rx, delta_tx, active_flows)
         let mut per_mac: BTreeMap<String, (u64, u64, u32)> = BTreeMap::new();
+        let mut per_mac_flows: HashMap<String, Vec<ActiveConnection>> = HashMap::new();
 
         for dev in devices {
             per_mac.entry(dev.mac.clone()).or_insert((0, 0, 0));
@@ -336,12 +532,65 @@ impl PfTrafficTracker {
             entry.0 = entry.0.saturating_add(delta_rx);
             entry.1 = entry.1.saturating_add(delta_tx);
             entry.2 = entry.2.saturating_add(1);
+
+            let remote_ip = st.left_ip;
+            let remote_port = st.left_port;
+            let flow_rx_bps = round2((delta_rx as f64) / dt);
+            let flow_tx_bps = round2((delta_tx as f64) / dt);
+            let flow_rate_bps = round2(flow_rx_bps + flow_tx_bps);
+            let total_bytes = st.bytes_0.saturating_add(st.bytes_1);
+
+            let paired_iface = if st.direction == PfDirection::In {
+                outbound_egress
+                    .get(&(
+                        st.proto.clone(),
+                        st.right_ip,
+                        st.right_port,
+                        remote_ip,
+                        remote_port,
+                    ))
+                    .map(String::as_str)
+            } else {
+                None
+            };
+            let egress_iface = st.route_to_iface.as_deref().or(paired_iface);
+            let (egress, action) = classify_egress(
+                remote_ip,
+                egress_iface,
+                interface_map,
+                &ip_zone_map,
+            );
+            let protocol = format_protocol(&st.proto, remote_port, st.direction, st.right_port);
+            let destination = dns_cache
+                .and_then(|c| c.lookup_domain(remote_ip))
+                .unwrap_or_else(|| remote_ip.to_string());
+
+            per_mac_flows
+                .entry(mac.clone())
+                .or_default()
+                .push(ActiveConnection {
+                    id: format!("{}:{}", st.id, st.creatorid),
+                    client_mac: mac.to_ascii_lowercase(),
+                    client_ip: st.right_ip.to_string(),
+                    remote_ip: remote_ip.to_string(),
+                    remote_port,
+                    destination,
+                    protocol,
+                    egress,
+                    action,
+                    state: st.state.clone(),
+                    rate_bps: flow_rate_bps,
+                    rx_bps: flow_rx_bps,
+                    tx_bps: flow_tx_bps,
+                    total_bytes,
+                    age_secs: st.age_secs,
+                });
         }
 
         // Replace prev_states to prune disappeared flows -> strictly O(active_states)
         self.prev_states = new_states;
 
-        per_mac
+        let samples = per_mac
             .into_iter()
             .map(|(mac, (delta_rx_bytes, delta_tx_bytes, active_flows))| {
                 let rx_bps = round2((delta_rx_bytes as f64) / dt);
@@ -355,7 +604,197 @@ impl PfTrafficTracker {
                     active_flows,
                 }
             })
-            .collect()
+            .collect();
+
+        let mut all_flows = Vec::new();
+        for mut flows in per_mac_flows.into_values() {
+            if flows.len() > MAX_FLOWS_PER_CLIENT {
+                let non_zero_count = flows
+                    .iter()
+                    .filter(|f| f.total_bytes > 0 || f.rate_bps > 0.0)
+                    .count();
+                if non_zero_count >= MAX_FLOWS_PER_CLIENT {
+                    flows.retain(|f| f.total_bytes > 0 || f.rate_bps > 0.0);
+                }
+            }
+            flows.sort_by(|a, b| {
+                b.rate_bps
+                    .total_cmp(&a.rate_bps)
+                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            flows.truncate(MAX_FLOWS_PER_CLIENT);
+            all_flows.extend(flows);
+        }
+
+        (samples, all_flows)
+    }
+}
+
+fn build_ip_zone_map(devices: &[DeviceInfo]) -> HashMap<IpAddr, String> {
+    let mut map = HashMap::with_capacity(devices.len() * 2);
+    for dev in devices {
+        if dev.iface_label.is_empty() {
+            continue;
+        }
+        for ip_str in dev.ipv4s.iter().chain(dev.ipv6s.iter()) {
+            let clean = ip_str.split('%').next().unwrap_or(ip_str).trim();
+            if let Ok(ip) = clean.parse::<IpAddr>() {
+                map.insert(ip, dev.iface_label.clone());
+            }
+        }
+    }
+    map
+}
+
+/// Indexes paired outbound PF states `(proto, client_ip, client_port, remote_ip, remote_port) -> origif`
+/// so NAT'd or routed traffic without an explicit `route-to` tag on the ingress state still resolves
+/// its true outbound VPN/WAN/local interface.
+fn build_outbound_egress_map(
+    states: &[PfStateEntry],
+) -> HashMap<(String, IpAddr, u16, IpAddr, u16), String> {
+    let mut map = HashMap::new();
+    for st in states {
+        if st.direction != PfDirection::Out {
+            continue;
+        }
+        let client_ip = st.nat_orig_ip.unwrap_or(st.left_ip);
+        let client_port = st.nat_orig_port.unwrap_or(st.left_port);
+        let key = (
+            st.proto.clone(),
+            client_ip,
+            client_port,
+            st.right_ip,
+            st.right_port,
+        );
+        // Prefer VPN/WAN interfaces over generic entries if duplicate keys ever exist
+        map.entry(key)
+            .and_modify(|existing: &mut String| {
+                if is_vpn_iface(&st.origif) && !is_vpn_iface(existing) {
+                    *existing = st.origif.clone();
+                }
+            })
+            .or_insert_with(|| st.origif.clone());
+    }
+    map
+}
+
+fn is_vpn_iface(iface: &str) -> bool {
+    let low = iface.to_ascii_lowercase();
+    low.starts_with("wg")
+        || low.starts_with("tun")
+        || low.starts_with("ovpn")
+        || low.starts_with("tailscale")
+}
+
+pub fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || is_ula || is_link_local || v6.is_multicast()
+        }
+    }
+}
+
+fn infer_local_zone_from_ip(ip: IpAddr, interface_map: &HashMap<String, String>) -> Option<String> {
+    let IpAddr::V4(v4) = ip else {
+        return None;
+    };
+    let octets = v4.octets();
+    if octets[0] == 192 && octets[1] == 168 {
+        let target = match octets[2] {
+            10 => Some("LAN"),
+            20 => Some("NAS"),
+            30 => Some("IoT"),
+            40 | 50 => Some("PRXMX"),
+            1 => Some("GPON"),
+            _ => None,
+        };
+        if let Some(label) = target {
+            if let Some(mapped) = interface_map
+                .values()
+                .find(|v| v.eq_ignore_ascii_case(label))
+            {
+                return Some(mapped.clone());
+            }
+            return Some(label.to_string());
+        }
+    }
+    None
+}
+
+pub fn classify_egress(
+    remote_ip: IpAddr,
+    egress_iface: Option<&str>,
+    interface_map: &HashMap<String, String>,
+    ip_zone_map: &HashMap<IpAddr, String>,
+) -> (String, String) {
+    if let Some(iface) = egress_iface {
+        let label = interface_map
+            .get(iface)
+            .cloned()
+            .unwrap_or_else(|| iface.to_string());
+        if is_vpn_iface(iface) {
+            return (label, "vpn".to_string());
+        }
+        if !is_local_ip(remote_ip) {
+            return (label, "direct".to_string());
+        }
+        return (format!("Local ({label})"), "local".to_string());
+    }
+
+    if is_local_ip(remote_ip) {
+        if let Some(zone) = ip_zone_map
+            .get(&remote_ip)
+            .cloned()
+            .or_else(|| infer_local_zone_from_ip(remote_ip, interface_map))
+        {
+            return (format!("Local ({zone})"), "local".to_string());
+        }
+        return ("Local".to_string(), "local".to_string());
+    }
+
+    ("WAN".to_string(), "direct".to_string())
+}
+
+pub fn format_protocol(
+    proto: &str,
+    remote_port: u16,
+    direction: PfDirection,
+    local_port: u16,
+) -> String {
+    let pick_port = |known: &[u16]| -> u16 {
+        if known.contains(&remote_port) {
+            remote_port
+        } else if direction == PfDirection::Out && known.contains(&local_port) {
+            local_port
+        } else {
+            remote_port
+        }
+    };
+
+    match proto {
+        "tcp" => match pick_port(&[443, 80, 22, 53, 853]) {
+            443 => "TCP/TLS".to_string(),
+            80 => "TCP/HTTP".to_string(),
+            22 => "TCP/SSH".to_string(),
+            53 => "TCP/DNS".to_string(),
+            853 => "TCP/DoT".to_string(),
+            _ => "TCP".to_string(),
+        },
+        "udp" => match pick_port(&[443, 53, 123]) {
+            443 => "UDP/QUIC".to_string(),
+            53 => "UDP/DNS".to_string(),
+            123 => "UDP/NTP".to_string(),
+            _ => "UDP".to_string(),
+        },
+        "icmp" | "ipv6-icmp" | "icmp6" => "ICMP".to_string(),
+        other => other.to_ascii_uppercase(),
     }
 }
 
@@ -610,5 +1049,130 @@ all ipv6-icmp 2001:db8:1::1 <- 2001:db8:20::42       0:0
         assert_eq!(parsed[0].age_secs, 142 * 3600 + 5 * 60 + 10);
         assert_eq!(parsed[0].right_ip, "192.168.10.42".parse::<IpAddr>().unwrap());
         assert_eq!(parsed[1].right_ip, "2001:db8:20::42".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn active_connections_parse_egress_vpn_route_to_paired_nat_local_and_dns() {
+        use crate::dns::{parse_host_entries, parse_unbound_dump_cache};
+
+        let client_lan = make_dev(
+            "00:00:5e:00:53:02",
+            "192.168.10.42",
+            Some("2001:db8:20::42"),
+            "igc0",
+            "LAN",
+        );
+        let nas = make_dev("00:00:5e:00:53:06", "192.168.20.10", None, "igc1", "NAS");
+        let devices = vec![client_lan.clone(), nas.clone()];
+
+        let mut iface_map = HashMap::new();
+        iface_map.insert("pppoe0".into(), "WAN".into());
+        iface_map.insert("igc0".into(), "LAN".into());
+        iface_map.insert("igc1".into(), "NAS".into());
+        iface_map.insert("wg1".into(), "ProtonSG".into());
+        iface_map.insert("wg2".into(), "ProtonVN".into());
+
+        let dns = DnsResolverCache::new();
+        let (h_ip, h_dom) =
+            parse_host_entries(r#"local-data: "nas.home.example. IN A 192.168.20.10""#);
+        dns.update_host_entries(h_ip, h_dom);
+        let (c_ip, c_dom) = parse_unbound_dump_cache(
+            "www.figma.com.\t120\tIN\tA\t198.51.100.25\n\
+             objects.githubusercontent.com.\t120\tIN\tA\t198.51.100.30\n\
+             www.wikipedia.org.\t120\tIN\tA\t203.0.113.50\n",
+        );
+        dns.update_dump_cache(c_ip, c_dom);
+
+        let snap1 = parse_pfctl_states(
+            "\
+all tcp 198.51.100.25:443 <- 192.168.10.42:50228       ESTABLISHED:ESTABLISHED
+   age 00:05:00, expires in 23:59:51, 100:200 pkts, 10000:200000 bytes, rule 180, route-to: 10.2.0.1@wg1
+   id: 0010 creatorid: aaaa
+   origif: igc0
+all udp 198.51.100.30:443 <- 192.168.10.42:51000       NO_TRAFFIC:SINGLE
+   age 00:01:00, expires in 00:00:50, 20:40 pkts, 5000:50000 bytes, rule 180
+   id: 0011 creatorid: aaaa
+   origif: igc0
+all udp 10.2.1.2:41000 (192.168.10.42:51000) -> 198.51.100.30:443       SINGLE:NO_TRAFFIC
+   age 00:01:00, expires in 00:00:50, 20:40 pkts, 5000:50000 bytes, rule 120
+   id: 0012 creatorid: aaaa
+   origif: wg2
+all tcp 203.0.113.50:80 <- 192.168.10.42:52000       TIME_WAIT:TIME_WAIT
+   age 00:00:20, expires in 00:01:00, 10:12 pkts, 1000:8000 bytes, rule 180
+   id: 0013 creatorid: aaaa
+   origif: igc0
+all tcp 192.168.20.10:22 <- 192.168.10.42:53000       ESTABLISHED:ESTABLISHED
+   age 00:02:00, expires in 23:59:00, 30:40 pkts, 2000:4000 bytes, rule 180
+   id: 0014 creatorid: aaaa
+   origif: igc0
+",
+        );
+
+        let mut tracker = PfTrafficTracker::new();
+        // Poll 1 baselines
+        let _ = tracker.process_snapshot_with_flows(&snap1, &devices, &iface_map, Some(&dns), 2.0, 2);
+
+        // Poll 2 grows counters
+        let snap2 = parse_pfctl_states(
+            "\
+all tcp 198.51.100.25:443 <- 192.168.10.42:50228       ESTABLISHED:ESTABLISHED
+   age 00:05:02, expires in 23:59:51, 140:260 pkts, 12000:240000 bytes, rule 180, route-to: 10.2.0.1@wg1
+   id: 0010 creatorid: aaaa
+   origif: igc0
+all udp 198.51.100.30:443 <- 192.168.10.42:51000       NO_TRAFFIC:SINGLE
+   age 00:01:02, expires in 00:00:50, 25:50 pkts, 6000:70000 bytes, rule 180
+   id: 0011 creatorid: aaaa
+   origif: igc0
+all udp 10.2.1.2:41000 (192.168.10.42:51000) -> 198.51.100.30:443       SINGLE:NO_TRAFFIC
+   age 00:01:02, expires in 00:00:50, 25:50 pkts, 6000:70000 bytes, rule 120
+   id: 0012 creatorid: aaaa
+   origif: wg2
+all tcp 203.0.113.50:80 <- 192.168.10.42:52000       TIME_WAIT:TIME_WAIT
+   age 00:00:22, expires in 00:01:00, 10:12 pkts, 1000:8000 bytes, rule 180
+   id: 0013 creatorid: aaaa
+   origif: igc0
+all tcp 192.168.20.10:22 <- 192.168.10.42:53000       ESTABLISHED:ESTABLISHED
+   age 00:02:02, expires in 23:59:00, 35:45 pkts, 3000:5000 bytes, rule 180
+   id: 0014 creatorid: aaaa
+   origif: igc0
+",
+        );
+
+        let (_samples, flows) =
+            tracker.process_snapshot_with_flows(&snap2, &devices, &iface_map, Some(&dns), 2.0, 2);
+        assert_eq!(flows.len(), 4);
+
+        // Sorted by rate_bps desc -> figma (21_000 B/s) first, github (10_500 B/s) second, nas (1_000 B/s) third, wikipedia (0 B/s) fourth
+        assert_eq!(flows[0].destination, "www.figma.com");
+        assert_eq!(flows[0].remote_port, 443);
+        assert_eq!(flows[0].protocol, "TCP/TLS");
+        assert_eq!(flows[0].egress, "ProtonSG");
+        assert_eq!(flows[0].action, "vpn");
+        assert_eq!(flows[0].state, "ESTABLISHED");
+        assert_eq!(flows[0].rx_bps, 20_000.0);
+        assert_eq!(flows[0].tx_bps, 1_000.0);
+        assert_eq!(flows[0].rate_bps, 21_000.0);
+        assert_eq!(flows[0].total_bytes, 252_000);
+
+        // Paired outbound NAT state on wg2 resolved egress to ProtonVN even without route-to on ingress!
+        assert_eq!(flows[1].destination, "objects.githubusercontent.com");
+        assert_eq!(flows[1].protocol, "UDP/QUIC");
+        assert_eq!(flows[1].egress, "ProtonVN");
+        assert_eq!(flows[1].action, "vpn");
+        assert_eq!(flows[1].state, "SINGLE");
+        assert_eq!(flows[1].rate_bps, 10_500.0);
+
+        // Local NAS override + Local (NAS) egress + SSH protocol
+        assert_eq!(flows[2].destination, "nas.home.example");
+        assert_eq!(flows[2].protocol, "TCP/SSH");
+        assert_eq!(flows[2].egress, "Local (NAS)");
+        assert_eq!(flows[2].action, "local");
+
+        // Direct WAN + HTTP + TIME_WAIT
+        assert_eq!(flows[3].destination, "www.wikipedia.org");
+        assert_eq!(flows[3].protocol, "TCP/HTTP");
+        assert_eq!(flows[3].egress, "WAN");
+        assert_eq!(flows[3].action, "direct");
+        assert_eq!(flows[3].state, "TIME_WAIT");
     }
 }

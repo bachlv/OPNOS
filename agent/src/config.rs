@@ -27,6 +27,11 @@ pub struct AgentConfig {
     pub dpinger_dir: String,
     pub dnsmasq_leases_path: String,
     pub oui_db_path: String,
+    pub unbound_conf_path: String,
+    pub unbound_host_entries_path: String,
+    pub unbound_duckdb_path: String,
+    pub unbound_cache_interval_secs: u64,
+    pub dns_poll_interval_secs: u64,
 }
 
 impl AgentConfig {
@@ -80,6 +85,22 @@ impl AgentConfig {
             .unwrap_or_else(|_| "/var/db/dnsmasq.leases".to_string());
         let oui_db_path = env::var("OUI_DB_PATH")
             .unwrap_or_else(|_| "/var/db/hostwatch/hosts.db".to_string());
+        let unbound_conf_path = env::var("UNBOUND_CONF_PATH")
+            .unwrap_or_else(|_| "/var/unbound/unbound.conf".to_string());
+        let unbound_host_entries_path = env::var("UNBOUND_HOST_ENTRIES_PATH")
+            .unwrap_or_else(|_| "/var/unbound/host_entries.conf".to_string());
+        let unbound_duckdb_path = env::var("UNBOUND_DUCKDB_PATH")
+            .unwrap_or_else(|_| "/var/unbound/data/unbound.duckdb".to_string());
+        let unbound_cache_interval_secs = env::var("UNBOUND_CACHE_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v >= 5)
+            .unwrap_or(30);
+        let dns_poll_interval_secs = env::var("DNS_POLL_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(2);
 
         Self {
             server_url,
@@ -95,6 +116,11 @@ impl AgentConfig {
             dpinger_dir,
             dnsmasq_leases_path,
             oui_db_path,
+            unbound_conf_path,
+            unbound_host_entries_path,
+            unbound_duckdb_path,
+            unbound_cache_interval_secs,
+            dns_poll_interval_secs,
         }
     }
 }

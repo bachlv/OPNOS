@@ -8,6 +8,8 @@ pub enum AgentEnvelope {
     Tick(TickPayload),
     Devices(DevicesPayload),
     ClientTraffic(ClientTrafficPayload),
+    ClientFlows { flows: Vec<ActiveConnection> },
+    DnsEvents { events: Vec<DnsQueryEvent> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -230,6 +232,63 @@ pub struct ClientHistoryResponse {
     pub points: Vec<ClientHistoryPoint>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActiveConnection {
+    pub id: String,
+    pub client_mac: String,
+    pub client_ip: String,
+    pub remote_ip: String,
+    pub remote_port: u16,
+    pub destination: String,
+    pub protocol: String,
+    pub egress: String,
+    pub action: String,
+    pub state: String,
+    pub rate_bps: f64,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    pub total_bytes: u64,
+    pub age_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DnsQueryEvent {
+    #[serde(default)]
+    pub seq: u64,
+    pub ts_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_mac: Option<String>,
+    pub client_ip: String,
+    pub query_type: String,
+    pub domain: String,
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocklist: Option<String>,
+    #[serde(default)]
+    pub rcode: i32,
+    #[serde(default)]
+    pub resolve_ms: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientFlowsResponse {
+    pub mac: String,
+    pub flows: Vec<ActiveConnection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientDnsResponse {
+    pub mac: String,
+    pub events: Vec<DnsQueryEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AllFlowsResponse {
+    pub flows: Vec<ActiveConnection>,
+}
+
 // --- REST & Browser Live WS Types ---
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -335,6 +394,12 @@ pub enum LiveFrame {
     Tick(TickPayload),
     Devices(DevicesPayload),
     ClientTraffic(ClientTrafficLivePayload),
+    ClientFlows {
+        flows: Vec<ActiveConnection>,
+    },
+    DnsEvents {
+        events: Vec<DnsQueryEvent>,
+    },
     AgentStatus {
         connected: bool,
         hello: Option<HelloPayload>,
@@ -428,5 +493,68 @@ mod tests {
         assert!(resp_json.contains("\"points\":[{\"ts\":"));
         let decoded_resp: ClientHistoryResponse = serde_json::from_str(&resp_json).unwrap();
         assert_eq!(resp, decoded_resp);
+    }
+
+    #[test]
+    fn active_connection_and_dns_event_roundtrip() {
+        let flow = ActiveConnection {
+            id: "79001a6c00000000:b4c7ca2d".into(),
+            client_mac: "00:00:5e:00:53:01".into(),
+            client_ip: "192.168.10.20".into(),
+            remote_ip: "198.51.100.25".into(),
+            remote_port: 443,
+            destination: "www.figma.com".into(),
+            protocol: "TCP/TLS".into(),
+            egress: "ProtonSG".into(),
+            action: "vpn".into(),
+            state: "ESTABLISHED".into(),
+            rate_bps: 125_000.0,
+            rx_bps: 100_000.0,
+            tx_bps: 25_000.0,
+            total_bytes: 3_200_000,
+            age_secs: 420,
+        };
+        let flow_env = AgentEnvelope::ClientFlows {
+            flows: vec![flow.clone()],
+        };
+        let flow_json = serde_json::to_string(&flow_env).unwrap();
+        assert!(flow_json.contains("\"type\":\"client_flows\""));
+        let decoded_flow: AgentEnvelope = serde_json::from_str(&flow_json).unwrap();
+        assert_eq!(flow_env, decoded_flow);
+
+        let dns = DnsQueryEvent {
+            seq: 42,
+            ts_unix: 1_700_000_000,
+            client_mac: Some("00:00:5e:00:53:01".into()),
+            client_ip: "192.168.10.20".into(),
+            query_type: "A".into(),
+            domain: "www.wikipedia.org".into(),
+            result: "forwarded".into(),
+            answer: Some("198.51.100.14".into()),
+            blocklist: None,
+            rcode: 0,
+            resolve_ms: 18,
+        };
+        let dns_env = AgentEnvelope::DnsEvents {
+            events: vec![dns.clone()],
+        };
+        let dns_json = serde_json::to_string(&dns_env).unwrap();
+        assert!(dns_json.contains("\"type\":\"dns_events\""));
+        assert!(!dns_json.contains("blocklist"));
+        let decoded_dns: AgentEnvelope = serde_json::from_str(&dns_json).unwrap();
+        assert_eq!(dns_env, decoded_dns);
+
+        let live_flows = LiveFrame::ClientFlows { flows: vec![flow] };
+        let lf_json = serde_json::to_string(&live_flows).unwrap();
+        assert!(lf_json.contains("\"type\":\"client_flows\""));
+        assert_eq!(
+            serde_json::from_str::<LiveFrame>(&lf_json).unwrap(),
+            live_flows
+        );
+
+        let live_dns = LiveFrame::DnsEvents { events: vec![dns] };
+        let ld_json = serde_json::to_string(&live_dns).unwrap();
+        assert!(ld_json.contains("\"type\":\"dns_events\""));
+        assert_eq!(serde_json::from_str::<LiveFrame>(&ld_json).unwrap(), live_dns);
     }
 }

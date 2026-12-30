@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  ActiveConnection,
   ClientTrafficLivePayload,
   DeviceInfo,
+  DnsQueryEvent,
   HelloPayload,
   HistoryPoint,
   HistoryRange,
@@ -63,6 +65,8 @@ export interface TelemetryState {
   range: HistoryRange;
   historyLoading: boolean;
   setRange: (range: HistoryRange) => void;
+  subscribeClientFlows: (cb: (flows: ActiveConnection[]) => void) => () => void;
+  subscribeDnsEvents: (cb: (events: DnsQueryEvent[]) => void) => () => void;
 }
 
 function tickToHistoryPoint(tick: TickPayload): HistoryPoint {
@@ -124,6 +128,30 @@ export function useTelemetry(): TelemetryState {
   const bufferedTickRef = useRef<TickPayload | null>(null);
   const bufferedLiveHistoryRef = useRef<HistoryPoint[] | null>(null);
   const bufferedDevicesRef = useRef<{ devices: DeviceInfo[]; ts: number } | null>(null);
+
+  // Live subscriber registries for ClientLivePanel (avoids re-rendering unrelated views)
+  const flowListenersRef = useRef<Set<(flows: ActiveConnection[]) => void>>(new Set());
+  const dnsListenersRef = useRef<Set<(events: DnsQueryEvent[]) => void>>(new Set());
+
+  const subscribeClientFlows = useCallback(
+    (cb: (flows: ActiveConnection[]) => void) => {
+      flowListenersRef.current.add(cb);
+      return () => {
+        flowListenersRef.current.delete(cb);
+      };
+    },
+    [],
+  );
+
+  const subscribeDnsEvents = useCallback(
+    (cb: (events: DnsQueryEvent[]) => void) => {
+      dnsListenersRef.current.add(cb);
+      return () => {
+        dnsListenersRef.current.delete(cb);
+      };
+    },
+    [],
+  );
 
   const fetchHistory = useCallback(async (targetRange: HistoryRange) => {
     setHistoryLoading(true);
@@ -289,6 +317,18 @@ export function useTelemetry(): TelemetryState {
               }
               break;
             }
+            case "client_flows":
+              if (!pausedRef.current) {
+                for (const cb of flowListenersRef.current) {
+                  cb(frame.flows);
+                }
+              }
+              break;
+            case "dns_events":
+              for (const cb of dnsListenersRef.current) {
+                cb(frame.events);
+              }
+              break;
             case "agent_status":
               setAgentConnected(frame.connected);
               if (frame.hello) setHello(frame.hello);
@@ -338,5 +378,7 @@ export function useTelemetry(): TelemetryState {
     range,
     historyLoading,
     setRange,
+    subscribeClientFlows,
+    subscribeDnsEvents,
   };
 }

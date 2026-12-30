@@ -8,7 +8,7 @@ import { N150Defs } from "./components/N150Defs";
 import { OverviewView } from "./components/OverviewView";
 import { useRouter } from "./hooks/useRouter";
 import { useTelemetry } from "./hooks/useTelemetry";
-import type { DeviceInfo } from "./types";
+import type { ClientDetailTab, DeviceInfo } from "./types";
 
 function getInitialDark(): boolean {
   try {
@@ -148,6 +148,19 @@ export function App() {
     });
   }, [navigate, route.zone]);
 
+  const handleChangeClientTab = useCallback(
+    (tab: ClientDetailTab) => {
+      if (!route.mac) return;
+      navigate({
+        section: "clients",
+        zone: route.zone,
+        mac: route.mac,
+        tab: tab === "live" ? "live" : undefined,
+      });
+    },
+    [navigate, route.mac, route.zone],
+  );
+
   return (
     <>
       <N150Defs />
@@ -209,8 +222,12 @@ export function App() {
           (activeDevice ? (
             <ClientDetailView
               device={activeDevice}
+              tab={route.tab ?? "overview"}
+              onChangeTab={handleChangeClientTab}
               paused={telemetry.paused}
               onBack={handleCloseClient}
+              subscribeClientFlows={telemetry.subscribeClientFlows}
+              subscribeDnsEvents={telemetry.subscribeDnsEvents}
             />
           ) : (
             <ClientsView

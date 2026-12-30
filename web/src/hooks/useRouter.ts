@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { NavSection } from "../components/AppShell";
+import type { ClientDetailTab } from "../types";
 
 export interface AppRoute {
   section: NavSection;
   iface?: string;
   mac?: string;
   zone?: string;
+  tab?: ClientDetailTab;
 }
 
 const SECTION_PATHS: Record<NavSection, string> = {
@@ -32,6 +34,8 @@ function parseLocation(loc: Location): {
   const iface = params.get("iface")?.trim() || undefined;
   const mac = params.get("mac")?.trim() || undefined;
   const zone = params.get("zone")?.trim() || undefined;
+  const rawTab = params.get("tab")?.trim().toLowerCase();
+  const tab: ClientDetailTab | undefined = rawTab === "live" ? "live" : undefined;
 
   switch (rawPath) {
     case "/":
@@ -41,9 +45,9 @@ function parseLocation(loc: Location): {
     case "/gateways":
       return { route: { section: "gateways" }, unknownPath: false, canonicalize: false };
     case "/clients":
-      return { route: { section: "clients", mac, zone }, unknownPath: false, canonicalize: false };
+      return { route: { section: "clients", mac, zone, tab: mac ? tab : undefined }, unknownPath: false, canonicalize: false };
     case "/devices":
-      return { route: { section: "clients", mac, zone }, unknownPath: false, canonicalize: true };
+      return { route: { section: "clients", mac, zone, tab: mac ? tab : undefined }, unknownPath: false, canonicalize: true };
     default:
       return { route: { section: "overview" }, unknownPath: true, canonicalize: false };
   }
@@ -61,6 +65,9 @@ export function buildRouteUrl(route: AppRoute): string {
   }
   if ((route.section === "clients" || route.section === "overview") && route.mac) {
     params.set("mac", route.mac);
+  }
+  if (route.section === "clients" && route.mac && route.tab === "live") {
+    params.set("tab", "live");
   }
 
   const query = params.toString();

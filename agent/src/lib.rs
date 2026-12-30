@@ -1,5 +1,6 @@
 pub mod config;
 pub mod devices;
+pub mod dns;
 pub mod dpinger;
 #[cfg(target_os = "freebsd")]
 pub mod freebsd;
@@ -8,14 +9,17 @@ pub mod mock;
 pub mod probes;
 pub mod traffic;
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use opnsense_shared::{
-    AgentEnvelope, ClientTrafficPayload, DeviceInfo, DevicesPayload, GatewayStatus, TickPayload,
+    AgentEnvelope, ClientTrafficPayload, DeviceInfo, DevicesPayload, DnsQueryEvent, GatewayStatus,
+    TickPayload,
 };
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{mpsc, watch, RwLock};
 use tokio::time::{interval, sleep};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -26,6 +30,7 @@ use tracing::debug;
 use tracing::{info, warn};
 
 use crate::config::AgentConfig;
+use crate::dns::{build_ip_mac_map, DnsResolverCache};
 use crate::mock::MockCollector;
 use crate::traffic::PfTrafficTracker;
 
@@ -62,6 +67,40 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         None
     };
 
+    let dns_cache = Arc::new(DnsResolverCache::new());
+    let ip_mac_table: Arc<RwLock<HashMap<IpAddr, String>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+    let (dns_tx, mut dns_rx) = mpsc::channel::<Vec<DnsQueryEvent>>(64);
+
+    let unbound_cache_handle = if !config.mock_mode {
+        let conf_path = config.unbound_conf_path.clone();
+        let hosts_path = config.unbound_host_entries_path.clone();
+        let interval_secs = config.unbound_cache_interval_secs;
+        let cache = Arc::clone(&dns_cache);
+        let cache_shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            dns::run_unbound_cache_loop(conf_path, hosts_path, interval_secs, cache, cache_shutdown)
+                .await;
+        }))
+    } else {
+        None
+    };
+
+    let duckdb_handle = if !config.mock_mode {
+        let db_path = config.unbound_duckdb_path.clone();
+        let poll_secs = config.dns_poll_interval_secs;
+        let ip_table = Arc::clone(&ip_mac_table);
+        let cache = Arc::clone(&dns_cache);
+        let tx = dns_tx.clone();
+        let db_shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            dns::run_duckdb_dns_streamer(db_path, poll_secs, ip_table, cache, tx, db_shutdown)
+                .await;
+        }))
+    } else {
+        None
+    };
+
     let oui_map = if !config.mock_mode {
         let map = devices::load_oui_table(&config.oui_db_path).await;
         if !map.is_empty() {
@@ -93,8 +132,17 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
             break;
         }
 
-        match connect_and_stream(&config, &mut backend, &probe_results, &oui_map, &mut shutdown)
-            .await
+        match connect_and_stream(
+            &config,
+            &mut backend,
+            &probe_results,
+            &oui_map,
+            &dns_cache,
+            &ip_mac_table,
+            &mut dns_rx,
+            &mut shutdown,
+        )
+        .await
         {
             Ok(()) => {
                 // Clean shutdown requested
@@ -118,15 +166,24 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
     if let Some(handle) = probe_handle {
         let _ = handle.await;
     }
+    if let Some(handle) = unbound_cache_handle {
+        let _ = handle.await;
+    }
+    if let Some(handle) = duckdb_handle {
+        let _ = handle.await;
+    }
     info!("opnsense-agent stopped cleanly");
 }
 
-#[allow(unused_variables)]
+#[allow(unused_variables, clippy::too_many_arguments)]
 async fn connect_and_stream(
     config: &AgentConfig,
     backend: &mut CollectorBackend,
     probe_results: &Arc<RwLock<Vec<GatewayStatus>>>,
     oui_map: &std::collections::HashMap<String, String>,
+    dns_cache: &Arc<DnsResolverCache>,
+    ip_mac_table: &Arc<RwLock<HashMap<IpAddr, String>>>,
+    dns_rx: &mut mpsc::Receiver<Vec<DnsQueryEvent>>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
     let mut request = config
@@ -161,6 +218,7 @@ async fn connect_and_stream(
     // 2. Send an immediate initial devices snapshot
     let mut latest_devices: Vec<DeviceInfo> =
         collect_devices_for_backend(backend, config, oui_map).await;
+    *ip_mac_table.write().await = build_ip_mac_map(&latest_devices);
     send_envelope(
         &mut ws_tx,
         &AgentEnvelope::Devices(DevicesPayload {
@@ -171,8 +229,8 @@ async fn connect_and_stream(
     .await?;
 
     // 2b. In mock mode, pre-seed the last ~2 minutes of synthetic ticks (inside the 2m
-    // window) and ~30 recent per-client traffic samples + 24h cumulative totals so
-    // histograms, sparklines, and the Clients page render immediately on startup.
+    // window) and ~30 recent per-client traffic samples + 24h cumulative totals + initial
+    // Active Connections and recent DNS queries so all views render immediately on startup.
     #[allow(irrefutable_let_patterns)]
     if let CollectorBackend::Mock(mock) = backend {
         if mock.take_seed_needed() {
@@ -206,6 +264,14 @@ async fn connect_and_stream(
                 };
                 send_envelope(&mut ws_tx, &AgentEnvelope::ClientTraffic(payload)).await?;
             }
+
+            let seed_flows = mock.collect_client_flows(pf_step_secs as f64);
+            send_envelope(&mut ws_tx, &AgentEnvelope::ClientFlows { flows: seed_flows }).await?;
+
+            let seed_dns = mock.collect_dns_events(true);
+            if !seed_dns.is_empty() {
+                send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events: seed_dns }).await?;
+            }
         }
     }
 
@@ -226,6 +292,10 @@ async fn connect_and_stream(
     if matches!(backend, CollectorBackend::Mock(_)) {
         pf_timer.tick().await;
     }
+
+    let mut mock_dns_timer = interval(Duration::from_secs(config.dns_poll_interval_secs.max(1)));
+    mock_dns_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    mock_dns_timer.tick().await;
 
     loop {
         tokio::select! {
@@ -275,6 +345,7 @@ async fn connect_and_stream(
             }
             _ = devices_timer.tick() => {
                 let devices = collect_devices_for_backend(backend, config, oui_map).await;
+                *ip_mac_table.write().await = build_ip_mac_map(&devices);
                 latest_devices = devices.clone();
                 let envelope = AgentEnvelope::Devices(DevicesPayload {
                     ts_unix_ms: now_unix_ms(),
@@ -287,7 +358,7 @@ async fn connect_and_stream(
                 let dt_secs = now.duration_since(last_pf_poll).as_secs_f64();
                 last_pf_poll = now;
 
-                let samples = match backend {
+                let pf_result = match backend {
                     #[cfg(target_os = "freebsd")]
                     CollectorBackend::FreeBsd(_) => {
                         match tokio::time::timeout(
@@ -296,9 +367,11 @@ async fn connect_and_stream(
                         )
                         .await
                         {
-                            Ok(Ok(states)) => Some(pf_tracker.process_snapshot(
+                            Ok(Ok(states)) => Some(pf_tracker.process_snapshot_with_flows(
                                 &states,
                                 &latest_devices,
+                                &config.interface_map,
+                                Some(dns_cache.as_ref()),
                                 dt_secs,
                                 config.pf_poll_interval_secs,
                             )),
@@ -313,18 +386,36 @@ async fn connect_and_stream(
                         }
                     }
                     CollectorBackend::Mock(c) => {
-                        let _ = (&mut pf_tracker, &latest_devices);
-                        Some(c.collect_client_traffic(dt_secs.max(config.pf_poll_interval_secs as f64)))
+                        let _ = (&mut pf_tracker, &latest_devices, dns_cache);
+                        let step = dt_secs.max(config.pf_poll_interval_secs as f64);
+                        let samples = c.collect_client_traffic(step);
+                        let flows = c.collect_client_flows(step);
+                        Some((samples, flows))
                     }
                 };
 
-                if let Some(clients) = samples {
+                if let Some((clients, flows)) = pf_result {
                     let envelope = AgentEnvelope::ClientTraffic(ClientTrafficPayload {
                         ts_unix_ms: now_unix_ms(),
                         seed_totals: Vec::new(),
                         clients,
                     });
                     send_envelope(&mut ws_tx, &envelope).await?;
+                    send_envelope(&mut ws_tx, &AgentEnvelope::ClientFlows { flows }).await?;
+                }
+            }
+            Some(events) = dns_rx.recv() => {
+                if !events.is_empty() {
+                    send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events }).await?;
+                }
+            }
+            _ = mock_dns_timer.tick(), if matches!(backend, CollectorBackend::Mock(_)) => {
+                #[allow(irrefutable_let_patterns)]
+                if let CollectorBackend::Mock(c) = backend {
+                    let events = c.collect_dns_events(false);
+                    if !events.is_empty() {
+                        send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events }).await?;
+                    }
                 }
             }
         }

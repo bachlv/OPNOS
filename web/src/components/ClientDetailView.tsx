@@ -10,10 +10,14 @@ import {
   friendlyHostname,
 } from "../format";
 import type {
+  ActiveConnection,
+  ClientDetailTab,
   ClientHistoryRange,
   ClientHistoryResponse,
   DeviceInfo,
+  DnsQueryEvent,
 } from "../types";
+import { ClientLivePanel } from "./ClientLivePanel";
 import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
 import { DualBarChart, type ThroughputPoint } from "./ui/Charts";
 import {
@@ -35,14 +39,22 @@ const CLIENT_RANGE_OPTIONS: ReadonlyArray<{
 
 interface ClientDetailViewProps {
   device: DeviceInfo;
+  tab: ClientDetailTab;
+  onChangeTab: (tab: ClientDetailTab) => void;
   paused: boolean;
   onBack: () => void;
+  subscribeClientFlows: (cb: (flows: ActiveConnection[]) => void) => () => void;
+  subscribeDnsEvents: (cb: (events: DnsQueryEvent[]) => void) => () => void;
 }
 
 export function ClientDetailView({
   device,
+  tab,
+  onChangeTab,
   paused,
   onBack,
+  subscribeClientFlows,
+  subscribeDnsEvents,
 }: ClientDetailViewProps) {
   const [range, setRange] = useState<ClientHistoryRange>("15m");
   const [loading, setLoading] = useState(false);
@@ -100,8 +112,9 @@ export function ClientDetailView({
     [],
   );
 
-  // Fetch immediately on mac / range change, then poll gently
+  // Fetch immediately on mac / range change (when on Overview tab), then poll gently
   useEffect(() => {
+    if (tab !== "overview") return;
     const hasCached = Boolean(historyMap[range]);
     void fetchHistory(device.mac, range, !hasCached);
 
@@ -113,7 +126,7 @@ export function ClientDetailView({
     }, periodMs);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device.mac, range, fetchHistory]);
+  }, [device.mac, range, tab, fetchHistory]);
 
   const activeHistory = historyMap[range] ?? null;
 
@@ -161,7 +174,7 @@ export function ClientDetailView({
           className="-ml-2 inline-flex items-center gap-1.5 self-start rounded-[var(--u5-r-sm)] px-2 py-1 text-[length:var(--u5-fs-base)] font-medium text-[var(--u5-ink-2)] transition hover:bg-[var(--u5-hover)] hover:text-[var(--u5-ink)] cursor-pointer"
         >
           <ArrowLeft size={15} />
-          <span>Clients</span>
+          <span>Back to clients</span>
         </button>
 
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -275,7 +288,68 @@ export function ClientDetailView({
         </div>
       </div>
 
-      {/* Client Throughput Chart Card (Fixed Height, Zero Layout Shift) */}
+      {/* Underline Tab Bar (Overview | Live DNS) — exact HomeLab OS style */}
+      <div className="border-b border-[var(--u5-hairline)]">
+        <div
+          role="tablist"
+          aria-label="Client detail view tabs"
+          className="flex items-center gap-2"
+        >
+          {(
+            [
+              { id: "overview" as const, label: "Overview" },
+              { id: "live" as const, label: "Live DNS" },
+            ] as const
+          ).map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onChangeTab(t.id)}
+                className={`relative inline-flex min-h-10 items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-[length:var(--u5-fs-base)] font-medium transition cursor-pointer ${
+                  active
+                    ? "text-[var(--u5-blue)]"
+                    : "text-[var(--u5-ink-3)] hover:text-[var(--u5-ink)]"
+                }`}
+              >
+                {t.id === "live" && (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isOnline ? "bg-[var(--u5-ok)]" : "bg-[var(--u5-offline)]"
+                    }`}
+                  />
+                )}
+                <span>{t.label}</span>
+                {t.id === "live" && device.active_flows > 0 && (
+                  <span className="u5-mono rounded bg-[var(--u5-subtle)] px-1.5 py-0.5 text-[length:var(--u5-fs-xs)] font-normal text-[var(--u5-ink-3)]">
+                    {device.active_flows}
+                  </span>
+                )}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-[var(--u5-blue)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {tab === "live" ? (
+        <ClientLivePanel
+          device={device}
+          subscribeClientFlows={subscribeClientFlows}
+          subscribeDnsEvents={subscribeDnsEvents}
+        />
+      ) : (
+        <>
+          {/* Client Throughput Chart Card (Fixed Height, Zero Layout Shift) */}
       <section className="u5-m-card p-4 md:border md:border-[var(--u5-hairline)]">
         <div className="mb-3 flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -451,6 +525,8 @@ export function ClientDetailView({
           </div>
         </section>
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -386,6 +386,48 @@
     white-space: nowrap;
   }
 
+  /* Compact Control Buttons (HomeLab OS) */
+  .u5-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: var(--u5-ctrl-h);
+    padding: 0 12px;
+    border-radius: var(--u5-r-ctrl);
+    font-size: var(--u5-fs-sm);
+    line-height: 1;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .u5-btn > svg {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .u5-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .u5-btn-icon {
+    width: var(--u5-ctrl-h);
+    padding: 0;
+  }
+
+  .u5-btn-secondary {
+    background: var(--u5-surface);
+    color: var(--u5-ink);
+    border: 1px solid var(--u5-border);
+  }
+
+  .u5-btn-secondary:hover:not(:disabled) {
+    background: var(--u5-hover);
+  }
+
   /* Swap loading dim */
   .u5-swap {
     transition: opacity 120ms ease-out;

@@ -134,6 +134,58 @@ export interface ClientHistoryResponse {
   points: ClientHistoryPoint[];
 }
 
+export type ClientDetailTab = "overview" | "live";
+
+export type ConnectionAction = "vpn" | "direct" | "local" | string;
+
+export interface ActiveConnection {
+  id: string;
+  client_mac: string;
+  client_ip: string;
+  remote_ip: string;
+  remote_port: number;
+  destination: string;
+  protocol: string;
+  egress: string;
+  action: ConnectionAction;
+  state: string;
+  rate_bps: number;
+  rx_bps: number;
+  tx_bps: number;
+  total_bytes: number;
+  age_secs: number;
+}
+
+export type DnsResult = "forwarded" | "cached" | "local" | "blocked" | string;
+
+export interface DnsQueryEvent {
+  seq: number;
+  ts_unix: number;
+  client_mac?: string;
+  client_ip: string;
+  query_type: string;
+  domain: string;
+  result: DnsResult;
+  answer?: string;
+  blocklist?: string;
+  rcode: number;
+  resolve_ms: number;
+}
+
+export interface ClientFlowsResponse {
+  mac: string;
+  flows: ActiveConnection[];
+}
+
+export interface ClientDnsResponse {
+  mac: string;
+  events: DnsQueryEvent[];
+}
+
+export interface AllFlowsResponse {
+  flows: ActiveConnection[];
+}
+
 export interface InterfaceHistoryPoint {
   iface: string;
   label: string;
@@ -180,6 +232,8 @@ export type LiveFrame =
   | ({ type: "tick" } & TickPayload)
   | ({ type: "devices" } & DevicesPayload)
   | ({ type: "client_traffic" } & ClientTrafficLivePayload)
+  | { type: "client_flows"; flows: ActiveConnection[] }
+  | { type: "dns_events"; events: DnsQueryEvent[] }
   | {
       type: "agent_status";
       connected: boolean;

@@ -8,8 +8,8 @@ use opnsense_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
 use opnsense_agent::run_agent;
 use opnsense_server::{build_router, create_state, ServerConfig};
 use opnsense_shared::{
-    ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse, LiveFrame,
-    StatusResponse,
+    AllFlowsResponse, ClientDnsResponse, ClientFlowsResponse, ClientHistoryResponse,
+    DevicesResponse, HealthResponse, HistoryResponse, LiveFrame, StatusResponse,
 };
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -82,19 +82,30 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
         dpinger_dir: "/nonexistent".into(),
         dnsmasq_leases_path: "/nonexistent".into(),
         oui_db_path: "/nonexistent".into(),
+        unbound_conf_path: "/nonexistent".into(),
+        unbound_host_entries_path: "/nonexistent".into(),
+        unbound_duckdb_path: "/nonexistent".into(),
+        unbound_cache_interval_secs: 30,
+        dns_poll_interval_secs: 1,
     };
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let agent_task = tokio::spawn(async move {
         run_agent(agent_cfg, shutdown_rx).await;
     });
 
-    // Wait until browser receives Tick, Devices, and ClientTraffic frames over /ws/live
+    // Wait until browser receives Tick, Devices, ClientTraffic, ClientFlows, and DnsEvents frames over /ws/live
     let mut saw_tick = false;
     let mut saw_devices = false;
     let mut saw_client_traffic = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_client_flows = false;
+    let mut saw_dns_events = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
     while tokio::time::Instant::now() < deadline
-        && (!saw_tick || !saw_devices || !saw_client_traffic)
+        && (!saw_tick
+            || !saw_devices
+            || !saw_client_traffic
+            || !saw_client_flows
+            || !saw_dns_events)
     {
         if let Ok(Some(Ok(msg))) =
             tokio::time::timeout(Duration::from_secs(2), live_ws.next()).await
@@ -115,6 +126,15 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
                             assert!(!ct.clients.is_empty());
                             saw_client_traffic = true;
                         }
+                        LiveFrame::ClientFlows { flows } => {
+                            assert!(!flows.is_empty());
+                            saw_client_flows = true;
+                        }
+                        LiveFrame::DnsEvents { events } => {
+                            assert!(!events.is_empty());
+                            assert!(events[0].seq > 0);
+                            saw_dns_events = true;
+                        }
                         _ => {}
                     }
                 }
@@ -124,6 +144,8 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     assert!(saw_tick, "did not receive live Tick frame");
     assert!(saw_devices, "did not receive live Devices frame");
     assert!(saw_client_traffic, "did not receive live ClientTraffic frame");
+    assert!(saw_client_flows, "did not receive live ClientFlows frame");
+    assert!(saw_dns_events, "did not receive live DnsEvents frame");
 
     // 4. Verify REST API endpoints
     let health_resp = app
@@ -271,6 +293,57 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     .unwrap();
     assert_eq!(client_hist_24h.range, "24h");
     assert!(client_hist_24h.total_rx_bytes > 100_000_000_000);
+
+    // Verify per-client flows, global flows, and per-client DNS REST endpoints
+    let flows_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices/00:00:5e:00:53:01/flows")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(flows_resp.status(), StatusCode::OK);
+    let client_flows: ClientFlowsResponse = serde_json::from_slice(
+        &flows_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(client_flows.mac, "00:00:5e:00:53:01");
+    assert!(!client_flows.flows.is_empty());
+    assert!(client_flows.flows.iter().any(|f| f.action == "vpn"));
+
+    let all_flows_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/flows").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(all_flows_resp.status(), StatusCode::OK);
+    let all_flows: AllFlowsResponse = serde_json::from_slice(
+        &all_flows_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert!(all_flows.flows.len() >= client_flows.flows.len());
+
+    let dns_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices/00:00:5e:00:53:01/dns?limit=50")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dns_resp.status(), StatusCode::OK);
+    let client_dns: ClientDnsResponse = serde_json::from_slice(
+        &dns_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(client_dns.mac, "00:00:5e:00:53:01");
+    assert!(!client_dns.events.is_empty());
+    assert!(client_dns.events[0].seq > 0);
 
     // 5. Shut down agent and verify server marks it disconnected
     let _ = shutdown_tx.send(true);

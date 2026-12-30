@@ -12,8 +12,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use opnsense_shared::{
-    AgentEnvelope, ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse,
-    StatusResponse,
+    AgentEnvelope, AllFlowsResponse, ClientDnsResponse, ClientFlowsResponse, ClientHistoryResponse,
+    DevicesResponse, HealthResponse, HistoryResponse, StatusResponse,
 };
 use serde::Deserialize;
 use tower_http::cors::CorsLayer;
@@ -62,6 +62,9 @@ pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
         .route("/api/history", get(history_handler))
         .route("/api/devices", get(devices_handler))
         .route("/api/devices/:mac/history", get(device_history_handler))
+        .route("/api/devices/:mac/flows", get(device_flows_handler))
+        .route("/api/devices/:mac/dns", get(device_dns_handler))
+        .route("/api/flows", get(all_flows_handler))
         .with_state(state)
         .layer(CorsLayer::permissive());
 
@@ -124,6 +127,12 @@ async fn handle_agent_socket(state: Arc<AppState>, socket: WebSocket) {
                 }
                 Ok(AgentEnvelope::ClientTraffic(traffic)) => {
                     state.handle_client_traffic(traffic).await;
+                }
+                Ok(AgentEnvelope::ClientFlows { flows }) => {
+                    state.handle_client_flows(flows).await;
+                }
+                Ok(AgentEnvelope::DnsEvents { events }) => {
+                    state.handle_dns_events(events).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "failed to parse AgentEnvelope");
@@ -258,4 +267,32 @@ async fn device_history_handler(
 ) -> Json<ClientHistoryResponse> {
     let requested = query.range.as_deref().unwrap_or("1h");
     Json(state.query_client_history(&mac, requested).await)
+}
+
+async fn device_flows_handler(
+    State(state): State<Arc<AppState>>,
+    Path(mac): Path<String>,
+) -> Json<ClientFlowsResponse> {
+    let (mac, flows) = state.get_client_flows(&mac).await;
+    Json(ClientFlowsResponse { mac, flows })
+}
+
+#[derive(Deserialize)]
+struct DnsQueryParams {
+    limit: Option<usize>,
+}
+
+async fn device_dns_handler(
+    State(state): State<Arc<AppState>>,
+    Path(mac): Path<String>,
+    Query(query): Query<DnsQueryParams>,
+) -> Json<ClientDnsResponse> {
+    let limit = query.limit.unwrap_or(200);
+    let (mac, events) = state.get_client_dns(&mac, limit).await;
+    Json(ClientDnsResponse { mac, events })
+}
+
+async fn all_flows_handler(State(state): State<Arc<AppState>>) -> Json<AllFlowsResponse> {
+    let flows = state.get_all_flows().await;
+    Json(AllFlowsResponse { flows })
 }

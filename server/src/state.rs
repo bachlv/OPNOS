@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opnsense_shared::{
-    ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry, ClientTrafficLivePayload,
-    ClientTrafficPayload, DeviceInfo, DeviceStatus, DevicesPayload, GatewayHistoryPoint,
-    HelloPayload, HistoryPoint, InterfaceHistoryPoint, LiveFrame, TickPayload,
+    ActiveConnection, ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry,
+    ClientTrafficLivePayload, ClientTrafficPayload, DeviceInfo, DeviceStatus, DevicesPayload,
+    DnsQueryEvent, GatewayHistoryPoint, HelloPayload, HistoryPoint, InterfaceHistoryPoint,
+    LiveFrame, TickPayload,
 };
 use tokio::sync::{broadcast, Mutex, RwLock};
 
@@ -14,6 +16,8 @@ use crate::db::{ClientTrafficRollupRow, Database};
 
 pub const RING_CAPACITY: usize = 3600;
 pub const SPARKLINE_CAPACITY: usize = 30;
+pub const CLIENT_DNS_CAPACITY: usize = 250;
+pub const GLOBAL_DNS_CAPACITY: usize = 1000;
 const CLIENT_LIVE_RING_CAPACITY: usize = 450;
 const CLIENT_ROLLUP_BUCKET_MS: i64 = 60_000;
 const TWENTY_FOUR_HOURS_MS: i64 = 86_400_000;
@@ -120,6 +124,12 @@ pub struct InnerState {
     pub pending_rollups: Vec<HistoryPoint>,
     pub devices_dirty: bool,
     pub client_traffic: HashMap<String, ClientLiveState>,
+    /// Pure-RAM active PF connections keyed by lowercase MAC (replaced each PF poll).
+    pub client_flows: HashMap<String, Vec<ActiveConnection>>,
+    /// Pure-RAM per-client DNS ring buffer keyed by lowercase MAC (last 250 queries each).
+    pub client_dns: HashMap<String, VecDeque<DnsQueryEvent>>,
+    /// Pure-RAM global DNS ring buffer (last 1000 queries across all clients).
+    pub global_dns: VecDeque<DnsQueryEvent>,
     pub pending_client_rollups: BTreeMap<(i64, String), ClientRollupAccum>,
     persisted_client_24h_totals: HashMap<String, (u64, u64)>,
     client_seed_totals: HashMap<String, (u64, u64)>,
@@ -136,12 +146,13 @@ pub struct AppState {
     pub inner: RwLock<InnerState>,
     pub live_tx: broadcast::Sender<LiveFrame>,
     conn_counter: AtomicU64,
+    dns_seq: AtomicU64,
     flush_lock: Mutex<()>,
 }
 
 impl AppState {
     pub fn new(token: String, db: Database) -> Arc<Self> {
-        let (live_tx, _) = broadcast::channel(128);
+        let (live_tx, _) = broadcast::channel(256);
         let mut inner = InnerState::default();
         if let Ok((ts, devs)) = db.load_devices() {
             inner.devices_ts_unix_ms = ts;
@@ -177,6 +188,7 @@ impl AppState {
             inner: RwLock::new(inner),
             live_tx,
             conn_counter: AtomicU64::new(1),
+            dns_seq: AtomicU64::new(1),
             flush_lock: Mutex::new(()),
         })
     }
@@ -395,6 +407,107 @@ impl AppState {
                 clients: live_entries,
             }));
         }
+    }
+
+    /// Replaces the pure-RAM active connection snapshot per client and broadcasts it live
+    /// to connected UI WebSocket subscribers. Zero SQLite writes.
+    pub async fn handle_client_flows(&self, mut flows: Vec<ActiveConnection>) {
+        let mut by_mac: HashMap<String, Vec<ActiveConnection>> = HashMap::new();
+        for flow in &mut flows {
+            flow.client_mac = flow.client_mac.trim().to_ascii_lowercase();
+            by_mac
+                .entry(flow.client_mac.clone())
+                .or_default()
+                .push(flow.clone());
+        }
+        for list in by_mac.values_mut() {
+            list.sort_by(|a, b| {
+                b.rate_bps
+                    .total_cmp(&a.rate_bps)
+                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+
+        {
+            let mut st = self.inner.write().await;
+            st.client_flows = by_mac;
+        }
+
+        let _ = self.live_tx.send(LiveFrame::ClientFlows { flows });
+    }
+
+    /// Buffers incoming DNS query events purely in RAM (per-client ring of 250, global ring
+    /// of 1000), assigns monotonic `seq`, fills missing `client_mac` from the device IP table,
+    /// and broadcasts live to UI WebSocket subscribers. Zero SQLite writes.
+    pub async fn handle_dns_events(&self, mut events: Vec<DnsQueryEvent>) {
+        if events.is_empty() {
+            return;
+        }
+
+        {
+            let mut st = self.inner.write().await;
+            let ip_to_mac = build_device_ip_mac_index(&st.devices);
+
+            for ev in &mut events {
+                ev.seq = self.dns_seq.fetch_add(1, Ordering::Relaxed);
+                ev.client_mac = match ev.client_mac.take() {
+                    Some(m) if !m.trim().is_empty() => Some(m.trim().to_ascii_lowercase()),
+                    _ => resolve_mac_by_ip(&ip_to_mac, &ev.client_ip),
+                };
+
+                if st.global_dns.len() >= GLOBAL_DNS_CAPACITY {
+                    st.global_dns.pop_front();
+                }
+                st.global_dns.push_back(ev.clone());
+
+                if let Some(ref mac) = ev.client_mac {
+                    let ring = st.client_dns.entry(mac.clone()).or_default();
+                    if ring.len() >= CLIENT_DNS_CAPACITY {
+                        ring.pop_front();
+                    }
+                    ring.push_back(ev.clone());
+                }
+            }
+        }
+
+        let _ = self.live_tx.send(LiveFrame::DnsEvents { events });
+    }
+
+    pub async fn get_client_flows(&self, raw_mac: &str) -> (String, Vec<ActiveConnection>) {
+        let mac = raw_mac.trim().to_ascii_lowercase();
+        let st = self.inner.read().await;
+        let flows = st.client_flows.get(&mac).cloned().unwrap_or_default();
+        (mac, flows)
+    }
+
+    pub async fn get_all_flows(&self) -> Vec<ActiveConnection> {
+        let st = self.inner.read().await;
+        let mut all: Vec<ActiveConnection> = st
+            .client_flows
+            .values()
+            .flat_map(|v| v.iter().cloned())
+            .collect();
+        all.sort_by(|a, b| {
+            b.rate_bps
+                .total_cmp(&a.rate_bps)
+                .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        all
+    }
+
+    /// Returns up to `limit` newest DNS query events for `raw_mac` (newest first).
+    pub async fn get_client_dns(&self, raw_mac: &str, limit: usize) -> (String, Vec<DnsQueryEvent>) {
+        let mac = raw_mac.trim().to_ascii_lowercase();
+        let cap = limit.clamp(1, CLIENT_DNS_CAPACITY);
+        let st = self.inner.read().await;
+        let events = st
+            .client_dns
+            .get(&mac)
+            .map(|ring| ring.iter().rev().take(cap).cloned().collect())
+            .unwrap_or_default();
+        (mac, events)
     }
 
     pub async fn enriched_devices(&self) -> (Option<i64>, Vec<DeviceInfo>) {
@@ -1084,6 +1197,38 @@ pub fn average_points(points: &[HistoryPoint]) -> HistoryPoint {
     }
 }
 
+fn build_device_ip_mac_index(devices: &[DeviceInfo]) -> (HashMap<IpAddr, String>, HashMap<String, String>) {
+    let mut by_addr = HashMap::with_capacity(devices.len() * 2);
+    let mut by_str = HashMap::with_capacity(devices.len() * 2);
+    for dev in devices {
+        let mac = dev.mac.to_ascii_lowercase();
+        for ip_str in dev.ipv4s.iter().chain(dev.ipv6s.iter()) {
+            let clean = ip_str.split('%').next().unwrap_or(ip_str).trim();
+            if clean.is_empty() {
+                continue;
+            }
+            by_str.insert(clean.to_ascii_lowercase(), mac.clone());
+            if let Ok(ip) = clean.parse::<IpAddr>() {
+                by_addr.insert(ip, mac.clone());
+            }
+        }
+    }
+    (by_addr, by_str)
+}
+
+fn resolve_mac_by_ip(
+    index: &(HashMap<IpAddr, String>, HashMap<String, String>),
+    raw_ip: &str,
+) -> Option<String> {
+    let clean = raw_ip.split('%').next().unwrap_or(raw_ip).trim();
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        if let Some(mac) = index.0.get(&ip) {
+            return Some(mac.clone());
+        }
+    }
+    index.1.get(&clean.to_ascii_lowercase()).cloned()
+}
+
 pub fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1460,5 +1605,112 @@ mod tests {
         let (_, restarted_devs) = restarted.enriched_devices().await;
         assert_eq!(restarted_devs[0].total_rx_bytes, 1_350_000);
         assert_eq!(restarted_devs[0].total_tx_bytes, 320_000);
+    }
+
+    #[tokio::test]
+    async fn client_flows_and_dns_ring_buffers_are_pure_ram_and_bounded() {
+        let db = Database::open(":memory:").unwrap();
+        let state = AppState::new("tok".into(), db);
+        let mac = "00:00:5e:00:53:01";
+
+        state
+            .handle_devices(DevicesPayload {
+                ts_unix_ms: 1_700_000_000_000,
+                devices: vec![make_device(mac, "studio-mac", None)],
+            })
+            .await;
+
+        let mut rx = state.live_tx.subscribe();
+
+        // 1. Active flows update replaces snapshot and broadcasts
+        state
+            .handle_client_flows(vec![
+                ActiveConnection {
+                    id: "1:a".into(),
+                    client_mac: mac.to_uppercase(),
+                    client_ip: "192.168.10.10".into(),
+                    remote_ip: "198.51.100.25".into(),
+                    remote_port: 443,
+                    destination: "www.figma.com".into(),
+                    protocol: "TCP/TLS".into(),
+                    egress: "ProtonSG".into(),
+                    action: "vpn".into(),
+                    state: "ESTABLISHED".into(),
+                    rate_bps: 1000.0,
+                    rx_bps: 800.0,
+                    tx_bps: 200.0,
+                    total_bytes: 50_000,
+                    age_secs: 10,
+                },
+                ActiveConnection {
+                    id: "2:a".into(),
+                    client_mac: mac.into(),
+                    client_ip: "192.168.10.10".into(),
+                    remote_ip: "198.51.100.30".into(),
+                    remote_port: 443,
+                    destination: "objects.githubusercontent.com".into(),
+                    protocol: "TCP/TLS".into(),
+                    egress: "ProtonSG".into(),
+                    action: "vpn".into(),
+                    state: "ESTABLISHED".into(),
+                    rate_bps: 50_000.0,
+                    rx_bps: 45_000.0,
+                    tx_bps: 5_000.0,
+                    total_bytes: 900_000,
+                    age_secs: 20,
+                },
+            ])
+            .await;
+
+        let (resolved_mac, flows) = state.get_client_flows("00:00:5E:00:53:01").await;
+        assert_eq!(resolved_mac, mac);
+        assert_eq!(flows.len(), 2);
+        assert_eq!(flows[0].id, "2:a"); // sorted by rate_bps desc
+
+        let all_flows = state.get_all_flows().await;
+        assert_eq!(all_flows.len(), 2);
+
+        match rx.recv().await.unwrap() {
+            LiveFrame::ClientFlows { flows } => assert_eq!(flows.len(), 2),
+            other => panic!("expected ClientFlows frame, got {other:?}"),
+        }
+
+        // 2. Push 300 DNS events with client_mac=None -> resolved from device IP, bounded at 250!
+        let batch: Vec<DnsQueryEvent> = (0..300_i64)
+            .map(|i| DnsQueryEvent {
+                seq: 0,
+                ts_unix: 1_700_000_000 + i,
+                client_mac: None,
+                client_ip: "192.168.10.10".into(),
+                query_type: "A".into(),
+                domain: format!("host-{i}.example.com"),
+                result: "forwarded".into(),
+                answer: Some("198.51.100.14".into()),
+                blocklist: None,
+                rcode: 0,
+                resolve_ms: 12,
+            })
+            .collect();
+        state.handle_dns_events(batch).await;
+
+        match rx.recv().await.unwrap() {
+            LiveFrame::DnsEvents { events } => {
+                assert_eq!(events.len(), 300);
+                assert_eq!(events[0].seq, 1);
+                assert_eq!(events[299].seq, 300);
+                assert_eq!(events[0].client_mac.as_deref(), Some(mac));
+            }
+            other => panic!("expected DnsEvents frame, got {other:?}"),
+        }
+
+        let (_, dns_200) = state.get_client_dns(mac, 200).await;
+        assert_eq!(dns_200.len(), 200);
+        // Newest first!
+        assert_eq!(dns_200[0].seq, 300);
+        assert_eq!(dns_200[0].domain, "host-299.example.com");
+
+        let (_, dns_all) = state.get_client_dns(mac, 500).await;
+        assert_eq!(dns_all.len(), CLIENT_DNS_CAPACITY);
+        assert_eq!(dns_all.last().unwrap().seq, 51);
     }
 }
