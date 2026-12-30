@@ -7,6 +7,29 @@ export interface ThroughputPoint {
   tx: number;
 }
 
+export const RANGE_WINDOW_MS: Record<"2m" | "15m" | "1h" | "6h" | "24h", number> = {
+  "2m": 2 * 60_000,
+  "15m": 15 * 60_000,
+  "1h": 60 * 60_000,
+  "6h": 6 * 60 * 60_000,
+  "24h": 24 * 60 * 60_000,
+};
+
+export const SYSTEM_RANGE_MAX_GAP_MS: Record<"2m" | "15m" | "1h" | "6h" | "24h", number> = {
+  "2m": 15_000,
+  "15m": 15_000,
+  "1h": 30_000,
+  "6h": 90_000,
+  "24h": 360_000,
+};
+
+export const CLIENT_RANGE_MAX_GAP_MS: Record<"15m" | "1h" | "6h" | "24h", number> = {
+  "15m": 65_000,
+  "1h": 65_000,
+  "6h": 320_000,
+  "24h": 960_000,
+};
+
 interface DualBarSlot {
   x: number;
   down: number;
@@ -21,15 +44,20 @@ interface DualBarSlot {
  *   - Upload (TX): BLUE (--rate-up) growing UPWARD from center baseline
  *   - Download (RX): GREEN (--rate-down) growing DOWNWARD from center baseline
  * Sqrt scaling keeps low background activity legible alongside gigabit bursts.
+ * Every bar and every x-axis tick is positioned in the exact same [windowStart, windowEnd] domain.
  */
 export function DualBarChart({
   data,
+  windowMs,
+  maxGapMs,
   height = 244,
   includeSeconds = false,
   minScale = 10_000,
   emptyText = "Waiting for live telemetry…",
 }: {
   data: ThroughputPoint[];
+  windowMs?: number;
+  maxGapMs?: number;
   height?: number;
   includeSeconds?: boolean;
   minScale?: number;
@@ -55,58 +83,128 @@ export function DualBarChart({
   const xAxisH = 22;
   const svgH = Math.max(72, height - xAxisH);
 
-  const { pitch, barW, slotCount, bars, midY, downPath, upPath, xLabels } = useMemo(() => {
-    const seriesLen = data.length;
+  const { pitch, barW, slotCount, bars, hasMeasured, midY, downPath, upPath, xLabels } = useMemo(() => {
     const pitchPx = 3;
     const widthPx = 2;
     const slots = Math.max(24, Math.floor((measuredW + 1) / pitchPx));
 
+    const valid: ThroughputPoint[] = [];
+    let isSorted = true;
+    let prevTs = -Infinity;
+    for (let i = 0; i < data.length; i++) {
+      const p = data[i];
+      if (!Number.isFinite(p.ts) || p.ts <= 0) continue;
+      const rx = Number.isFinite(p.rx) && p.rx >= 0 ? p.rx : 0;
+      const tx = Number.isFinite(p.tx) && p.tx >= 0 ? p.tx : 0;
+      if (p.ts < prevTs) isSorted = false;
+      prevTs = p.ts;
+      valid.push({ ts: p.ts, rx, tx });
+    }
+    if (!isSorted) {
+      valid.sort((a, b) => a.ts - b.ts);
+    }
+
+    const now = Date.now();
+    const hasFixedWindow =
+      typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs > 0;
+
+    let windowEnd: number;
+    let windowStart: number;
+    if (valid.length === 0) {
+      windowEnd = now;
+      windowStart = hasFixedWindow ? windowEnd - windowMs : windowEnd - 120_000;
+    } else if (hasFixedWindow) {
+      const latestTs = valid[valid.length - 1].ts;
+      const liveGraceMs = Math.min(15_000, Math.max(5_000, Math.round(windowMs * 0.05)));
+      const lagMs = now - latestTs;
+      if (lagMs >= -liveGraceMs && lagMs <= liveGraceMs) {
+        // Active live stream: anchor right edge to latestTs to avoid minor NTP skew gaps
+        // and keep paused charts frozen.
+        windowEnd = latestTs;
+      } else if (lagMs > liveGraceMs && lagMs < windowMs) {
+        // Idle client or disconnected agent within the window: right edge stays at real Now.
+        windowEnd = now;
+      } else {
+        // Large clock skew or historical snapshot outside [now - windowMs, now].
+        windowEnd = latestTs;
+      }
+      windowStart = windowEnd - windowMs;
+    } else {
+      windowEnd = valid[valid.length - 1].ts;
+      windowStart = Math.min(valid[0].ts, windowEnd - 1_000);
+    }
+
+    const spanMs = Math.max(1, windowEnd - windowStart);
+
+    const built: DualBarSlot[] = Array.from({ length: slots }, (_, i) => ({
+      x: i * pitchPx + 1,
+      down: -1,
+      up: -1,
+      ts: 0,
+      measured: false,
+    }));
+
+    // Map each point into its true timestamp bucket on the uniform [windowStart, windowEnd] grid.
+    for (let i = 0; i < valid.length; i++) {
+      const p = valid[i];
+      if (p.ts < windowStart || p.ts > windowEnd) continue;
+      const rawIdx = Math.floor(((p.ts - windowStart) / spanMs) * slots);
+      const slotIdx = Math.max(0, Math.min(slots - 1, rawIdx));
+      const slot = built[slotIdx];
+      if (!slot.measured) {
+        slot.down = p.rx;
+        slot.up = p.tx;
+        slot.ts = p.ts;
+        slot.measured = true;
+      } else {
+        if (p.rx > slot.down) slot.down = p.rx;
+        if (p.tx > slot.up) slot.up = p.tx;
+        if (p.ts > slot.ts) slot.ts = p.ts;
+      }
+    }
+
+    // Bridge sub-sample empty slots strictly between consecutive measured samples within one
+    // rollup interval so 10s SQLite rollups and 1s/5s RAM samples blend seamlessly without
+    // comb gaps, while preserving real outages, idle periods, and pre-history empty regions.
+    const effectiveMaxGapMs =
+      typeof maxGapMs === "number" && maxGapMs > 0
+        ? maxGapMs
+        : hasFixedWindow
+          ? Math.max(15_000, Math.round(windowMs / 60))
+          : Math.max(15_000, Math.round(spanMs / 60));
+
+    let prevMeasured = -1;
+    for (let i = 0; i < slots; i++) {
+      if (!built[i].measured) continue;
+      if (prevMeasured >= 0 && i - prevMeasured > 1) {
+        const left = built[prevMeasured];
+        const right = built[i];
+        const dt = right.ts - left.ts;
+        if (dt > 0 && dt <= effectiveMaxGapMs) {
+          const gap = i - prevMeasured;
+          for (let m = prevMeasured + 1; m < i; m++) {
+            const t = (m - prevMeasured) / gap;
+            built[m].down = left.down + (right.down - left.down) * t;
+            built[m].up = left.up + (right.up - left.up) * t;
+            built[m].ts = Math.round(windowStart + ((m + 0.5) / slots) * spanMs);
+            built[m].measured = true;
+          }
+        }
+      }
+      prevMeasured = i;
+    }
+
     let maxDown = 0;
     let maxUp = 0;
-    for (let i = 0; i < seriesLen; i++) {
-      const rx = Number.isFinite(data[i].rx) && data[i].rx >= 0 ? data[i].rx : 0;
-      const tx = Number.isFinite(data[i].tx) && data[i].tx >= 0 ? data[i].tx : 0;
-      if (rx > maxDown) maxDown = rx;
-      if (tx > maxUp) maxUp = tx;
+    let anyMeasured = false;
+    for (let i = 0; i < slots; i++) {
+      const b = built[i];
+      if (!b.measured) continue;
+      anyMeasured = true;
+      if (b.down > maxDown) maxDown = b.down;
+      if (b.up > maxUp) maxUp = b.up;
     }
     const maxAll = Math.max(minScale, maxDown, maxUp);
-
-    const built: DualBarSlot[] = Array.from({ length: slots }, (_, i) => {
-      if (seriesLen === 0) {
-        return { x: i * pitchPx + 1, down: -1, up: -1, ts: 0, measured: false };
-      }
-      if (seriesLen < slots) {
-        // Right-align live samples as they fill in
-        const idx = i - (slots - seriesLen);
-        if (idx < 0 || idx >= seriesLen) {
-          return { x: i * pitchPx + 1, down: -1, up: -1, ts: 0, measured: false };
-        }
-        return {
-          x: i * pitchPx + 1,
-          down: Math.max(0, data[idx].rx),
-          up: Math.max(0, data[idx].tx),
-          ts: data[idx].ts,
-          measured: true,
-        };
-      }
-      const start = Math.floor((i * seriesLen) / slots);
-      const end = Math.max(start + 1, Math.floor(((i + 1) * seriesLen) / slots));
-      let bestDown = 0;
-      let bestUp = 0;
-      let lastTs = data[Math.min(seriesLen - 1, end - 1)].ts;
-      for (let k = start; k < Math.min(seriesLen, end); k++) {
-        if (data[k].rx > bestDown) bestDown = data[k].rx;
-        if (data[k].tx > bestUp) bestUp = data[k].tx;
-        lastTs = data[k].ts;
-      }
-      return {
-        x: i * pitchPx + 1,
-        down: bestDown,
-        up: bestUp,
-        ts: lastTs,
-        measured: true,
-      };
-    });
 
     const center = Math.round(svgH / 2);
     const halfH = Math.max(12, center - 8);
@@ -129,20 +227,18 @@ export function DualBarChart({
       })
       .join("");
 
-    // 5 evenly spaced X labels (like homelab-os: 00:48  00:51  00:55  00:58  Now)
+    // Derive evenly spaced X labels from the exact same [windowStart, windowEnd] domain.
     const labels: string[] = [];
-    if (seriesLen >= 2) {
+    if (anyMeasured || hasFixedWindow) {
       const tickCount = measuredW < 420 ? 3 : 5;
       for (let k = 0; k < tickCount; k++) {
         if (k === tickCount - 1) {
           labels.push("Now");
         } else {
-          const idx = Math.round((k / (tickCount - 1)) * (seriesLen - 1));
-          labels.push(formatTimeShort(data[idx].ts, includeSeconds));
+          const tickTs = Math.round(windowStart + (k / (tickCount - 1)) * spanMs);
+          labels.push(formatTimeShort(tickTs, includeSeconds));
         }
       }
-    } else if (seriesLen === 1) {
-      labels.push(formatTimeShort(data[0].ts, includeSeconds), "Now");
     }
 
     return {
@@ -150,12 +246,13 @@ export function DualBarChart({
       barW: widthPx,
       slotCount: slots,
       bars: built,
+      hasMeasured: anyMeasured,
       midY: center,
       downPath: dPath,
       upPath: uPath,
       xLabels: labels,
     };
-  }, [data, measuredW, svgH, includeSeconds, minScale]);
+  }, [data, windowMs, maxGapMs, measuredW, svgH, includeSeconds, minScale]);
 
   const activeBar = hoverIdx !== null && bars[hoverIdx]?.measured ? bars[hoverIdx] : null;
 
@@ -171,7 +268,7 @@ export function DualBarChart({
       style={{ height, minHeight: height }}
     >
       <div ref={wrapRef} className="relative w-full shrink-0" style={{ height: svgH }}>
-        {data.length === 0 && (
+        {!hasMeasured && (
           <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
             <span className="bg-[var(--u5-canvas)] px-2">{emptyText}</span>
           </span>

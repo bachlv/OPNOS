@@ -757,49 +757,81 @@ impl AppState {
         }
     }
 
-    async fn query_rollups_with_pending(&self, since_ms: i64) -> Vec<HistoryPoint> {
-        // Snapshot pending rollups BEFORE querying SQLite so a concurrent flush
-        // (which commits to SQLite before draining pending_rollups) cannot hide points.
-        let pending: Vec<HistoryPoint> = {
+    /// Merges persisted SQLite 10s rollups (`[since_ms, oldest_ram_ts)`), unflushed RAM rollups
+    /// (`[since_ms, oldest_ram_ts)`), and the in-RAM live ring buffer (`[oldest_ram_ts, now]`),
+    /// deduplicated and sorted ascending by timestamp.
+    async fn query_merged_history(&self, since_ms: i64) -> Vec<HistoryPoint> {
+        // Snapshot RAM ring + unflushed pending rollups BEFORE querying SQLite so a concurrent
+        // flush (which commits to SQLite before draining pending_rollups) cannot hide points.
+        let (oldest_ram_ts, pending_pre_ring, ring_points): (
+            Option<i64>,
+            Vec<HistoryPoint>,
+            Vec<HistoryPoint>,
+        ) = {
             let st = self.inner.read().await;
-            st.pending_rollups
+            let oldest_ram_ts = st.ring.front().map(|p| p.ts_unix_ms);
+            let ring_points: Vec<HistoryPoint> = st
+                .ring
                 .iter()
                 .filter(|p| p.ts_unix_ms >= since_ms)
                 .cloned()
-                .collect()
+                .collect();
+            let pending_pre_ring: Vec<HistoryPoint> = match oldest_ram_ts {
+                Some(cutoff) if cutoff <= since_ms => Vec::new(),
+                Some(cutoff) => st
+                    .pending_rollups
+                    .iter()
+                    .filter(|p| p.ts_unix_ms >= since_ms && p.ts_unix_ms < cutoff)
+                    .cloned()
+                    .collect(),
+                None => st
+                    .pending_rollups
+                    .iter()
+                    .filter(|p| p.ts_unix_ms >= since_ms)
+                    .cloned()
+                    .collect(),
+            };
+            (oldest_ram_ts, pending_pre_ring, ring_points)
         };
 
-        let db = self.db.clone();
-        let persisted = tokio::task::spawn_blocking(move || db.query_rollups(since_ms))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
-
-        if pending.is_empty() {
-            return persisted;
+        // If the in-RAM live ring buffer already starts at or before since_ms, it has full
+        // high-resolution coverage of the entire requested window without hitting SQLite.
+        if let Some(cutoff) = oldest_ram_ts {
+            if cutoff <= since_ms {
+                let mut merged: BTreeMap<i64, HistoryPoint> = BTreeMap::new();
+                for p in ring_points {
+                    merged.insert(p.ts_unix_ms, p);
+                }
+                return merged.into_values().collect();
+            }
         }
+
+        let db = self.db.clone();
+        let persisted = tokio::task::spawn_blocking(move || match oldest_ram_ts {
+            Some(cutoff) => db.query_rollups_range(since_ms, cutoff),
+            None => db.query_rollups(since_ms),
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
 
         let mut merged: BTreeMap<i64, HistoryPoint> = BTreeMap::new();
         for p in persisted {
             merged.insert(p.ts_unix_ms, p);
         }
-        for p in pending {
+        for p in pending_pre_ring {
+            merged.insert(p.ts_unix_ms, p);
+        }
+        for p in ring_points {
             merged.insert(p.ts_unix_ms, p);
         }
         merged.into_values().collect()
     }
 
     pub async fn snapshot_frame(&self) -> LiveFrame {
+        let (_, _, history) = self.query_history("2m").await;
         let st = self.inner.read().await;
-        let now_ms = now_unix_ms();
-        let since_2m = now_ms - 120_000;
-        let history: Vec<HistoryPoint> = st
-            .ring
-            .iter()
-            .filter(|p| p.ts_unix_ms >= since_2m)
-            .cloned()
-            .collect();
 
         LiveFrame::Snapshot {
             agent_connected: st.agent_connected,
@@ -931,65 +963,29 @@ impl AppState {
     }
 
     pub async fn query_history(&self, range: &str) -> (String, u64, Vec<HistoryPoint>) {
-        let now_ms = now_unix_ms();
-        match range {
-            "2m" => {
-                let since = now_ms - 120_000;
-                let st = self.inner.read().await;
-                let pts = st
-                    .ring
-                    .iter()
-                    .filter(|p| p.ts_unix_ms >= since)
-                    .cloned()
-                    .collect();
-                ("2m".to_string(), 1, pts)
-            }
-            "15m" => {
-                let since = now_ms - 900_000;
-                let raw: Vec<HistoryPoint> = {
-                    let st = self.inner.read().await;
-                    st.ring
-                        .iter()
-                        .filter(|p| p.ts_unix_ms >= since)
-                        .cloned()
-                        .collect()
-                };
-                ("15m".to_string(), 3, downsample_points(&raw, 3_000))
-            }
-            "1h" => {
-                let since = now_ms - 3_600_000;
-                let raw: Vec<HistoryPoint> = {
-                    let st = self.inner.read().await;
-                    st.ring
-                        .iter()
-                        .filter(|p| p.ts_unix_ms >= since)
-                        .cloned()
-                        .collect()
-                };
-                ("1h".to_string(), 10, downsample_points(&raw, 10_000))
-            }
-            "6h" => {
-                let since = now_ms - 6 * 3_600_000;
-                let raw = self.query_rollups_with_pending(since).await;
-                ("6h".to_string(), 60, downsample_points(&raw, 60_000))
-            }
-            "24h" => {
-                let since = now_ms - 24 * 3_600_000;
-                let raw = self.query_rollups_with_pending(since).await;
-                ("24h".to_string(), 240, downsample_points(&raw, 240_000))
-            }
-            _ => {
-                let since = now_ms - 120_000;
-                let st = self.inner.read().await;
-                let pts = st
-                    .ring
-                    .iter()
-                    .filter(|p| p.ts_unix_ms >= since)
-                    .cloned()
-                    .collect();
-                ("2m".to_string(), 1, pts)
-            }
-        }
+        self.query_history_at(range, now_unix_ms()).await
+    }
+
+    pub async fn query_history_at(
+        &self,
+        range: &str,
+        now_ms: i64,
+    ) -> (String, u64, Vec<HistoryPoint>) {
+        let (canonical, window_ms, resolution_secs, bucket_ms) = match range {
+            "2m" => ("2m", 120_000_i64, 1_u64, 1_000_i64),
+            "15m" => ("15m", 900_000_i64, 5_u64, 5_000_i64),
+            "1h" => ("1h", 3_600_000_i64, 20_u64, 20_000_i64),
+            "6h" => ("6h", 6 * 3_600_000_i64, 60_u64, 60_000_i64),
+            "24h" => ("24h", 24 * 3_600_000_i64, 240_u64, 240_000_i64),
+            _ => ("2m", 120_000_i64, 1_u64, 1_000_i64),
+        };
+        let since = now_ms.saturating_sub(window_ms);
+        let raw = self.query_merged_history(since).await;
+        (
+            canonical.to_string(),
+            resolution_secs,
+            downsample_points(&raw, bucket_ms),
+        )
     }
 }
 
@@ -1384,10 +1380,226 @@ mod tests {
                 .push(HistoryPoint::from(&make_tick(15_000, 15.0)));
         }
 
-        let merged = state.query_rollups_with_pending(0).await;
+        let merged = state.query_merged_history(0).await;
         let timestamps: Vec<i64> = merged.iter().map(|p| p.ts_unix_ms).collect();
         assert_eq!(timestamps, vec![10_000, 15_000, 20_000, 30_000]);
         assert_eq!(merged[2].cpu_total_pct, 25.0);
+    }
+
+    #[tokio::test]
+    async fn short_ranges_merge_pre_restart_sqlite_rollups_with_post_restart_ram() {
+        let db = Database::open(":memory:").unwrap();
+        let now = now_unix_ms();
+
+        // Seed 60 minutes of pre-restart 10s rollups up to 40s ago directly in SQLite
+        let mut pre_restart = Vec::new();
+        let mut ts = now - 3_600_000;
+        while ts <= now - 40_000 {
+            let mut pt = HistoryPoint::from(&make_tick(ts, 18.0));
+            pt.interfaces.push(InterfaceHistoryPoint {
+                iface: "pppoe0".into(),
+                label: "WAN".into(),
+                rx_bps: 42_000_000,
+                tx_bps: 8_000_000,
+            });
+            pre_restart.push(pt);
+            ts += 10_000;
+        }
+        let seeded_count = pre_restart.len();
+        db.insert_rollups_batch(&pre_restart).unwrap();
+
+        // Simulate restart: brand-new AppState with empty RAM ring & pending_rollups
+        let state = AppState::new("tok".into(), db);
+
+        // Push 35 seconds of post-restart 1s ticks into RAM (unflushed)
+        for sec in (0..35_i64).rev() {
+            let tick_ts = now - sec * 1_000;
+            let mut tick = make_tick(tick_ts, 32.0);
+            tick.interfaces.push(opnsense_shared::InterfaceRate {
+                iface: "pppoe0".into(),
+                label: "WAN".into(),
+                rx_bps: 85_000_000,
+                tx_bps: 12_000_000,
+                rx_pps: 10_000,
+                tx_pps: 2_000,
+                rx_bytes_total: 1_000_000_000,
+                tx_bytes_total: 250_000_000,
+                rx_packets_total: 1_000_000,
+                tx_packets_total: 200_000,
+                rx_errors: 0,
+                tx_errors: 0,
+                rx_drops: 0,
+                tx_drops: 0,
+                link_up: true,
+            });
+            state.handle_tick(tick).await;
+        }
+
+        // Verify zero extra SQLite writes occurred during queries/ticks
+        assert_eq!(state.db.query_rollups(0).unwrap().len(), seeded_count);
+
+        // 2m: merges pre-restart SQLite rollups [now-120s, now-40s] + post-restart RAM [now-34s, now]
+        let (r2m, res2m, pts2m) = state.query_history_at("2m", now).await;
+        assert_eq!(r2m, "2m");
+        assert_eq!(res2m, 1);
+        assert!(pts2m.len() <= 122);
+        assert!(
+            pts2m.first().unwrap().ts_unix_ms <= now - 110_000,
+            "2m must include pre-restart SQLite rollups"
+        );
+        assert!(
+            pts2m.last().unwrap().ts_unix_ms >= now - 1_000,
+            "2m must include post-restart live RAM ticks"
+        );
+        assert!(pts2m.windows(2).all(|w| w[0].ts_unix_ms < w[1].ts_unix_ms));
+
+        // WebSocket snapshot_frame() must also carry merged 2m pre-restart + live points
+        match state.snapshot_frame().await {
+            LiveFrame::Snapshot { history, .. } => {
+                assert!(history.first().unwrap().ts_unix_ms <= now - 100_000);
+                assert!(history.last().unwrap().ts_unix_ms >= now - 2_000);
+            }
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+
+        // 15m: merges pre-restart SQLite rollups + post-restart RAM ticks, downsampled to 5s (~180 max)
+        let (r15m, res15m, pts15m) = state.query_history_at("15m", now).await;
+        assert_eq!(r15m, "15m");
+        assert_eq!(res15m, 5);
+        assert!(pts15m.len() >= 80 && pts15m.len() <= 182);
+        assert!(
+            pts15m.first().unwrap().ts_unix_ms <= now - 880_000,
+            "15m must include full pre-restart SQLite history"
+        );
+        assert!(
+            pts15m.last().unwrap().ts_unix_ms >= now - 5_000,
+            "15m must include post-restart live RAM ticks"
+        );
+        assert!(pts15m.windows(2).all(|w| w[0].ts_unix_ms < w[1].ts_unix_ms));
+
+        // 1h: merges pre-restart SQLite rollups + post-restart RAM ticks, downsampled to 20s (~180 pts)
+        let (r1h, res1h, pts1h) = state.query_history_at("1h", now).await;
+        assert_eq!(r1h, "1h");
+        assert_eq!(res1h, 20);
+        assert!(
+            pts1h.len() >= 175 && pts1h.len() <= 182,
+            "1h should produce ~180 even 20s buckets, got {}",
+            pts1h.len()
+        );
+        assert!(
+            pts1h.first().unwrap().ts_unix_ms <= now - 3_570_000,
+            "1h must include full pre-restart SQLite history"
+        );
+        assert!(
+            pts1h.last().unwrap().ts_unix_ms >= now - 20_000,
+            "1h must include post-restart live RAM ticks"
+        );
+        assert!(pts1h.windows(2).all(|w| w[0].ts_unix_ms < w[1].ts_unix_ms));
+
+        // Confirm zero additional SQLite writes occurred
+        assert_eq!(state.db.query_rollups(0).unwrap().len(), seeded_count);
+    }
+
+    #[tokio::test]
+    async fn client_history_merges_sqlite_and_ram_across_restart_for_all_ranges() {
+        use opnsense_shared::ClientTrafficSample;
+
+        let db = Database::open(":memory:").unwrap();
+        let now = now_unix_ms();
+        let mac = "00:00:5e:00:53:09";
+
+        let min_bucket = |offset_ms: i64| {
+            ((now - offset_ms) / CLIENT_ROLLUP_BUCKET_MS) * CLIENT_ROLLUP_BUCKET_MS
+        };
+        let b_10h = min_bucket(10 * 3_600_000);
+        let b_3h = min_bucket(3 * 3_600_000);
+        let b_35m = min_bucket(35 * 60_000);
+        let b_10m = min_bucket(10 * 60_000);
+
+        // Pre-restart persisted SQLite client rollups
+        db.insert_client_traffic_batch(&[
+            ClientTrafficRollupRow {
+                ts: b_10h,
+                mac: mac.into(),
+                rx_bytes: 500_000,
+                tx_bytes: 100_000,
+                rx_bps: 8_333.0,
+                tx_bps: 1_666.0,
+            },
+            ClientTrafficRollupRow {
+                ts: b_3h,
+                mac: mac.into(),
+                rx_bytes: 400_000,
+                tx_bytes: 80_000,
+                rx_bps: 6_666.0,
+                tx_bps: 1_333.0,
+            },
+            ClientTrafficRollupRow {
+                ts: b_35m,
+                mac: mac.into(),
+                rx_bytes: 300_000,
+                tx_bytes: 60_000,
+                rx_bps: 5_000.0,
+                tx_bps: 1_000.0,
+            },
+            ClientTrafficRollupRow {
+                ts: b_10m,
+                mac: mac.into(),
+                rx_bytes: 200_000,
+                tx_bytes: 40_000,
+                rx_bps: 3_333.0,
+                tx_bps: 666.0,
+            },
+        ])
+        .unwrap();
+
+        // Simulate restart
+        let state = AppState::new("tok".into(), db);
+
+        // Post-restart live samples in the last 30s (unflushed in RAM)
+        for i in 0..5_i64 {
+            let ts = now - (4 - i) * 5_000;
+            state
+                .handle_client_traffic(ClientTrafficPayload {
+                    ts_unix_ms: ts,
+                    seed_totals: vec![],
+                    clients: vec![ClientTrafficSample {
+                        mac: mac.into(),
+                        rx_bps: 12_000.0,
+                        tx_bps: 2_000.0,
+                        delta_rx_bytes: 20_000,
+                        delta_tx_bytes: 4_000,
+                        active_flows: 4,
+                    }],
+                })
+                .await;
+        }
+
+        // 15m: includes pre-restart b_10m + post-restart 5s live points
+        let h15 = state.query_client_history(mac, "15m").await;
+        assert_eq!(h15.total_rx_bytes, 300_000);
+        assert_eq!(h15.points.first().unwrap().ts, b_10m);
+        assert!(h15.points.last().unwrap().ts >= now - 10_000);
+        assert!(h15.points.windows(2).all(|w| w[0].ts < w[1].ts));
+
+        // 1h: includes b_35m, b_10m, and unflushed current-minute RAM bucket
+        let h1h = state.query_client_history(mac, "1h").await;
+        assert_eq!(h1h.total_rx_bytes, 600_000);
+        assert_eq!(h1h.points.first().unwrap().ts, b_35m);
+        assert!(h1h.points.len() >= 3);
+        assert!(h1h.points.windows(2).all(|w| w[0].ts < w[1].ts));
+
+        // 6h: includes b_3h, b_35m, b_10m, and unflushed RAM bucket
+        let h6h = state.query_client_history(mac, "6h").await;
+        assert_eq!(h6h.total_rx_bytes, 1_000_000);
+        assert!(h6h.points.len() >= 4);
+        assert!(h6h.points.windows(2).all(|w| w[0].ts < w[1].ts));
+
+        // 24h: includes all 4 SQLite buckets + unflushed RAM bucket
+        let h24h = state.query_client_history(mac, "24h").await;
+        assert_eq!(h24h.total_rx_bytes, 1_500_000);
+        assert!(h24h.points.len() >= 5);
+        assert!(h24h.points.windows(2).all(|w| w[0].ts < w[1].ts));
     }
 
     #[tokio::test]

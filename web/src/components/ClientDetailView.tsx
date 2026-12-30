@@ -19,7 +19,12 @@ import type {
 } from "../types";
 import { ClientLivePanel } from "./ClientLivePanel";
 import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
-import { DualBarChart, type ThroughputPoint } from "./ui/Charts";
+import {
+  CLIENT_RANGE_MAX_GAP_MS,
+  DualBarChart,
+  RANGE_WINDOW_MS,
+  type ThroughputPoint,
+} from "./ui/Charts";
 import {
   CopyButton,
   SegmentedControl,
@@ -389,6 +394,8 @@ export function ClientDetailView({
         <div className="u5-swap h-[200px] shrink-0" aria-busy={loading}>
           <DualBarChart
             data={chartData}
+            windowMs={RANGE_WINDOW_MS[range]}
+            maxGapMs={CLIENT_RANGE_MAX_GAP_MS[range]}
             height={200}
             minScale={1_000}
             includeSeconds={range === "15m"}

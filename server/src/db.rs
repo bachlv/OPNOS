@@ -232,26 +232,33 @@ impl Database {
              ORDER BY ts_unix_ms ASC",
         )?;
 
-        let rows = stmt.query_map(params![since_ms], |row| {
-            let interfaces_raw: String = row.get(7)?;
-            let gateways_raw: String = row.get(8)?;
-            let interfaces: Vec<InterfaceHistoryPoint> =
-                serde_json::from_str(&interfaces_raw).unwrap_or_default();
-            let gateways: Vec<GatewayHistoryPoint> =
-                serde_json::from_str(&gateways_raw).unwrap_or_default();
+        let rows = stmt.query_map(params![since_ms], decode_rollup_row)?;
 
-            Ok(HistoryPoint {
-                ts_unix_ms: row.get(0)?,
-                cpu_total_pct: row.get(1)?,
-                cpu_user_pct: row.get(2)?,
-                cpu_sys_pct: row.get(3)?,
-                cpu_intr_pct: row.get(4)?,
-                mem_used_bytes: row.get::<_, i64>(5)?.max(0) as u64,
-                load_1m: row.get(6)?,
-                interfaces,
-                gateways,
-            })
-        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn query_rollups_range(
+        &self,
+        since_ms: i64,
+        until_ms_exclusive: i64,
+    ) -> Result<Vec<HistoryPoint>, rusqlite::Error> {
+        if until_ms_exclusive <= since_ms {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT ts_unix_ms, cpu_total_pct, cpu_user_pct, cpu_sys_pct, cpu_intr_pct,
+                    mem_used_bytes, load_1m, interfaces_json, gateways_json
+             FROM rollups
+             WHERE ts_unix_ms >= ?1 AND ts_unix_ms < ?2
+             ORDER BY ts_unix_ms ASC",
+        )?;
+
+        let rows = stmt.query_map(params![since_ms, until_ms_exclusive], decode_rollup_row)?;
 
         let mut out = Vec::new();
         for row in rows {
@@ -293,6 +300,27 @@ impl Database {
         }
         Ok((latest_ts, devices))
     }
+}
+
+fn decode_rollup_row(row: &rusqlite::Row<'_>) -> Result<HistoryPoint, rusqlite::Error> {
+    let interfaces_raw: String = row.get(7)?;
+    let gateways_raw: String = row.get(8)?;
+    let interfaces: Vec<InterfaceHistoryPoint> =
+        serde_json::from_str(&interfaces_raw).unwrap_or_default();
+    let gateways: Vec<GatewayHistoryPoint> =
+        serde_json::from_str(&gateways_raw).unwrap_or_default();
+
+    Ok(HistoryPoint {
+        ts_unix_ms: row.get(0)?,
+        cpu_total_pct: row.get(1)?,
+        cpu_user_pct: row.get(2)?,
+        cpu_sys_pct: row.get(3)?,
+        cpu_intr_pct: row.get(4)?,
+        mem_used_bytes: row.get::<_, i64>(5)?.max(0) as u64,
+        load_1m: row.get(6)?,
+        interfaces,
+        gateways,
+    })
 }
 
 fn insert_rollups_in_tx(tx: &Transaction<'_>, points: &[HistoryPoint]) -> Result<(), rusqlite::Error> {

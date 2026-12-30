@@ -1,7 +1,12 @@
 import { useMemo } from "react";
 import { formatBps, formatBytes, formatCount, formatGb, formatPps } from "../format";
 import type { HistoryPoint, HistoryRange, InterfaceRate } from "../types";
-import { DualBarChart, MiniSparkline } from "./ui/Charts";
+import {
+  DualBarChart,
+  MiniSparkline,
+  RANGE_WINDOW_MS,
+  SYSTEM_RANGE_MAX_GAP_MS,
+} from "./ui/Charts";
 import { SegmentedControl, StatusDot } from "./ui/Primitives";
 
 const RANGE_OPTIONS: ReadonlyArray<{ id: HistoryRange; label: string }> = [
@@ -190,6 +195,8 @@ export function InterfacesView({
         <div className="u5-swap h-[256px] shrink-0" aria-busy={historyLoading}>
           <DualBarChart
             data={chartSeries}
+            windowMs={RANGE_WINDOW_MS[range]}
+            maxGapMs={SYSTEM_RANGE_MAX_GAP_MS[range]}
             height={256}
             includeSeconds={range === "2m"}
           />

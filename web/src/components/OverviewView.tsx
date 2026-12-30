@@ -26,6 +26,8 @@ import {
   DualBarChart,
   LineHealthBar,
   MiniSparkline,
+  RANGE_WINDOW_MS,
+  SYSTEM_RANGE_MAX_GAP_MS,
   type HealthSegment,
 } from "./ui/Charts";
 import { GatewayVendorIcon, SegmentedControl, StatusDot } from "./ui/Primitives";
@@ -724,6 +726,8 @@ export function OverviewView({
           <div className="u5-swap h-[244px] shrink-0" aria-busy={historyLoading}>
             <DualBarChart
               data={chartSeries}
+              windowMs={RANGE_WINDOW_MS[range]}
+              maxGapMs={SYSTEM_RANGE_MAX_GAP_MS[range]}
               height={244}
               includeSeconds={range === "2m"}
             />

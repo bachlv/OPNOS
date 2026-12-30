@@ -426,3 +426,156 @@ async fn spa_fallback_serves_index_html_and_assets() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
+    use opnsense_server::state::now_unix_ms;
+    use opnsense_shared::{
+        GatewayHistoryPoint, HistoryPoint, InterfaceHistoryPoint, InterfaceRate, SystemSnapshot,
+        TickPayload,
+    };
+
+    let db_path = std::env::temp_dir().join(format!(
+        "opnsense_restart_hist_{}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&db_path);
+
+    let server_cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".to_string(),
+        db_path: db_path.to_str().unwrap().to_string(),
+        agent_token: "test-token".to_string(),
+        web_dir: "./web/dist".to_string(),
+        db_flush_interval_secs: 300,
+    };
+
+    let now = now_unix_ms();
+
+    // Pre-restart process writes 10s rollups from [now - 58m .. now - 35s] into SQLite
+    {
+        let pre_state = create_state(&server_cfg).unwrap();
+        let mut rollups = Vec::new();
+        let mut ts = now - 58 * 60_000;
+        while ts <= now - 35_000 {
+            rollups.push(HistoryPoint {
+                ts_unix_ms: ts,
+                cpu_total_pct: 14.5,
+                cpu_user_pct: 9.0,
+                cpu_sys_pct: 4.5,
+                cpu_intr_pct: 1.0,
+                mem_used_bytes: 1_800_000_000,
+                load_1m: 0.35,
+                interfaces: vec![InterfaceHistoryPoint {
+                    iface: "pppoe0".into(),
+                    label: "WAN".into(),
+                    rx_bps: 35_000_000,
+                    tx_bps: 6_500_000,
+                }],
+                gateways: vec![GatewayHistoryPoint {
+                    name: "Cloudflare_DNS".into(),
+                    rtt_ms: 8.2,
+                    loss_pct: 0.0,
+                }],
+            });
+            ts += 10_000;
+        }
+        pre_state.db.insert_rollups_batch(&rollups).unwrap();
+    }
+
+    // Post-restart process opens the same SQLite DB with an empty RAM ring, receives 25s of live ticks
+    let state = create_state(&server_cfg).unwrap();
+    for sec in (0..25_i64).rev() {
+        let tick_ts = now - sec * 1_000;
+        state
+            .handle_tick(TickPayload {
+                ts_unix_ms: tick_ts,
+                system: SystemSnapshot {
+                    cpu_total_pct: 22.0,
+                    cpu_user_pct: 14.0,
+                    cpu_nice_pct: 0.0,
+                    cpu_sys_pct: 6.0,
+                    cpu_intr_pct: 2.0,
+                    cpu_idle_pct: 78.0,
+                    load_1m: 0.52,
+                    load_5m: 0.44,
+                    load_15m: 0.39,
+                    mem_total_bytes: 8_000_000_000,
+                    mem_used_bytes: 2_100_000_000,
+                    mem_active_bytes: 1_200_000_000,
+                    mem_wired_bytes: 700_000_000,
+                    mem_inactive_bytes: 200_000_000,
+                    mem_free_bytes: 5_900_000_000,
+                    uptime_secs: 7200,
+                    wan_ipv4: Some("198.51.100.10".into()),
+                    wan_ipv6_prefix: Some("2001:db8:1::/56".into()),
+                },
+                interfaces: vec![InterfaceRate {
+                    iface: "pppoe0".into(),
+                    label: "WAN".into(),
+                    rx_bps: 72_000_000,
+                    tx_bps: 11_000_000,
+                    rx_pps: 8_200,
+                    tx_pps: 1_600,
+                    rx_bytes_total: 4_000_000_000,
+                    tx_bytes_total: 900_000_000,
+                    rx_packets_total: 4_500_000,
+                    tx_packets_total: 1_100_000,
+                    rx_errors: 0,
+                    tx_errors: 0,
+                    rx_drops: 0,
+                    tx_drops: 0,
+                    link_up: true,
+                }],
+                gateways: vec![],
+            })
+            .await;
+    }
+
+    let app = build_router(state, &server_cfg.web_dir);
+
+    for (range, expected_res, max_first_ts, max_points) in [
+        ("2m", 1_u64, now - 100_000, 122_usize),
+        ("15m", 5_u64, now - 870_000, 182_usize),
+        ("1h", 20_u64, now - 3_450_000, 182_usize),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/history?range={range}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 for range={range}");
+        let body: HistoryResponse = serde_json::from_slice(
+            &resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(body.range, range);
+        assert_eq!(body.resolution_secs, expected_res);
+        assert!(
+            body.points.len() <= max_points,
+            "range={range} had too many points: {}",
+            body.points.len()
+        );
+        assert!(
+            body.points.first().unwrap().ts_unix_ms <= max_first_ts,
+            "range={range} missing pre-restart SQLite history (first={})",
+            body.points.first().unwrap().ts_unix_ms
+        );
+        assert!(
+            body.points.last().unwrap().ts_unix_ms >= now - 25_000,
+            "range={range} missing post-restart live ticks"
+        );
+        assert!(
+            body.points.windows(2).all(|w| w[0].ts_unix_ms < w[1].ts_unix_ms),
+            "range={range} timestamps must be strictly increasing and deduplicated"
+        );
+    }
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
