@@ -297,7 +297,7 @@ export function ClientLivePanel({
     <div className="grid grid-cols-1 gap-3 lg:h-[calc(100dvh-268px)] lg:min-h-[420px] lg:grid-cols-12 lg:grid-rows-1 lg:gap-4">
       {/* Left Column: Active connections (5 cols on desktop) */}
       <section className="u5-m-card flex min-h-0 max-h-[65dvh] flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-5 lg:h-full lg:max-h-none">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-2.5">
+        <div className="flex h-[calc(var(--u5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] pl-4 pr-2.5">
           <div className="flex min-w-0 items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
             <Activity size={14} className="shrink-0 text-[var(--u5-blue)]" />
             <span className="truncate">Active connections</span>
@@ -309,7 +309,7 @@ export function ClientLivePanel({
           <div
             role="radiogroup"
             aria-label="Sort active connections"
-            className="inline-flex h-[24px] shrink-0 items-center gap-[2px] whitespace-nowrap rounded-[8px] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] p-[2px]"
+            className="inline-flex h-[var(--u5-ctrl-h)] shrink-0 items-center gap-[2px] whitespace-nowrap rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] p-[2px]"
           >
             {FLOW_SORT_OPTIONS.map((opt) => {
               const active = flowSort === opt.id;
@@ -321,7 +321,7 @@ export function ClientLivePanel({
                   aria-checked={active}
                   title={opt.title}
                   onClick={() => setFlowSort(opt.id)}
-                  className={`inline-flex h-full cursor-pointer items-center justify-center rounded-[6px] px-2 text-[11px] font-medium leading-none whitespace-nowrap transition ${
+                  className={`inline-flex h-full cursor-pointer items-center justify-center rounded-[var(--u5-r-seg-thumb)] px-2 text-[11px] font-medium leading-none whitespace-nowrap transition ${
                     active
                       ? "bg-[var(--u5-surface)] text-[var(--u5-ink)] shadow-[var(--u5-shadow-seg)]"
                       : "text-[var(--u5-ink-2)] hover:text-[var(--u5-ink)]"
@@ -422,8 +422,8 @@ export function ClientLivePanel({
 
       {/* Right Column: Live DNS (7 cols on desktop) */}
       <section className="u5-m-card flex min-h-0 max-h-[65dvh] flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-7 lg:h-full lg:max-h-none">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
-          <div className="flex items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
+        <div className="flex h-[calc(var(--u5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] pl-4 pr-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
                 dnsPaused
@@ -431,13 +431,13 @@ export function ClientLivePanel({
                   : "animate-pulse bg-[var(--u5-ok)]"
               }`}
             />
-            <span>Live DNS</span>
-            <span className="u5-mono text-[length:var(--u5-fs-sm)] font-normal text-[var(--u5-ink-3)]">
+            <span className="truncate">Live DNS</span>
+            <span className="u5-mono shrink-0 text-[length:var(--u5-fs-sm)] font-normal text-[var(--u5-ink-3)]">
               {filteredDnsRows.length}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={handleTogglePaused}
