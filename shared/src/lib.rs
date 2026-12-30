@@ -7,6 +7,7 @@ pub enum AgentEnvelope {
     Hello(HelloPayload),
     Tick(TickPayload),
     Devices(DevicesPayload),
+    ClientTraffic(ClientTrafficPayload),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -129,6 +130,104 @@ pub struct DeviceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_expiry_unix: Option<i64>,
     pub status: DeviceStatus,
+    /// Client download rate in bytes/sec.
+    #[serde(default)]
+    pub rx_bps: f64,
+    /// Client upload rate in bytes/sec.
+    #[serde(default)]
+    pub tx_bps: f64,
+    /// Rolling 24h cumulative client download bytes.
+    #[serde(default)]
+    pub total_rx_bytes: u64,
+    /// Rolling 24h cumulative client upload bytes.
+    #[serde(default)]
+    pub total_tx_bytes: u64,
+    /// Active PF states attributed to this client.
+    #[serde(default)]
+    pub active_flows: u32,
+    /// Recent ~30 live RX bytes/sec samples for inline table sparklines (populated by server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_rx: Vec<f64>,
+    /// Recent ~30 live TX bytes/sec samples for inline table sparklines (populated by server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_tx: Vec<f64>,
+    /// First time this client was observed (Unix ms, populated by server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_unix_ms: Option<i64>,
+    /// Last time this client was seen online or active (Unix ms, populated by server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientTrafficSample {
+    pub mac: String,
+    /// Client download rate in bytes/sec.
+    pub rx_bps: f64,
+    /// Client upload rate in bytes/sec.
+    pub tx_bps: f64,
+    /// Incremental client download bytes since previous PF poll.
+    pub delta_rx_bytes: u64,
+    /// Incremental client upload bytes since previous PF poll.
+    pub delta_tx_bytes: u64,
+    /// Active PF states attributed to this client.
+    pub active_flows: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientTrafficSeed {
+    pub mac: String,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientTrafficPayload {
+    pub ts_unix_ms: i64,
+    /// Optional pre-seeded 24h cumulative totals (used by mock mode on startup).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_totals: Vec<ClientTrafficSeed>,
+    pub clients: Vec<ClientTrafficSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientTrafficLiveEntry {
+    pub mac: String,
+    /// Client download rate in bytes/sec.
+    pub rx_bps: f64,
+    /// Client upload rate in bytes/sec.
+    pub tx_bps: f64,
+    /// Rolling 24h cumulative client download bytes.
+    pub total_rx_bytes: u64,
+    /// Rolling 24h cumulative client upload bytes.
+    pub total_tx_bytes: u64,
+    /// Active PF states attributed to this client.
+    pub active_flows: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientTrafficLivePayload {
+    pub ts_unix_ms: i64,
+    pub clients: Vec<ClientTrafficLiveEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientHistoryPoint {
+    /// Bucket timestamp in Unix milliseconds.
+    pub ts: i64,
+    /// Average client download rate in bytes/sec.
+    pub rx_bps: f64,
+    /// Average client upload rate in bytes/sec.
+    pub tx_bps: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientHistoryResponse {
+    pub mac: String,
+    pub range: String,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+    pub points: Vec<ClientHistoryPoint>,
 }
 
 // --- REST & Browser Live WS Types ---
@@ -235,6 +334,7 @@ pub enum LiveFrame {
     },
     Tick(TickPayload),
     Devices(DevicesPayload),
+    ClientTraffic(ClientTrafficLivePayload),
     AgentStatus {
         connected: bool,
         hello: Option<HelloPayload>,
@@ -261,5 +361,72 @@ mod tests {
         assert!(json.contains("\"hostname\":\"opnsense.local\""));
         let decoded: AgentEnvelope = serde_json::from_str(&json).unwrap();
         assert_eq!(hello, decoded);
+    }
+
+    #[test]
+    fn device_info_backward_compat_defaults() {
+        let legacy_json = r#"{
+            "mac": "00:00:5e:00:53:01",
+            "ipv4s": ["192.168.10.20"],
+            "ipv6s": [],
+            "hostname": "studio-mac",
+            "vendor": "Apple, Inc.",
+            "iface": "igc0",
+            "iface_label": "LAN",
+            "lease_expiry_unix": 1798621200,
+            "status": "online"
+        }"#;
+        let dev: DeviceInfo = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(dev.rx_bps, 0.0);
+        assert_eq!(dev.tx_bps, 0.0);
+        assert_eq!(dev.total_rx_bytes, 0);
+        assert_eq!(dev.total_tx_bytes, 0);
+        assert_eq!(dev.active_flows, 0);
+        assert!(dev.history_rx.is_empty());
+        assert!(dev.history_tx.is_empty());
+        assert!(dev.first_seen_unix_ms.is_none());
+        assert!(dev.last_seen_unix_ms.is_none());
+
+        // Empty history_rx/history_tx must be skipped during serialization
+        let serialized = serde_json::to_string(&dev).unwrap();
+        assert!(!serialized.contains("history_rx"));
+        assert!(!serialized.contains("history_tx"));
+    }
+
+    #[test]
+    fn client_traffic_and_history_roundtrip() {
+        let env = AgentEnvelope::ClientTraffic(ClientTrafficPayload {
+            ts_unix_ms: 1_700_000_000_000,
+            seed_totals: vec![],
+            clients: vec![ClientTrafficSample {
+                mac: "00:00:5e:00:53:01".into(),
+                rx_bps: 125_000.5,
+                tx_bps: 42_000.0,
+                delta_rx_bytes: 250_001,
+                delta_tx_bytes: 84_000,
+                active_flows: 14,
+            }],
+        });
+        let json = serde_json::to_string(&env).unwrap();
+        assert!(json.contains("\"type\":\"client_traffic\""));
+        assert!(!json.contains("seed_totals"));
+        let decoded: AgentEnvelope = serde_json::from_str(&json).unwrap();
+        assert_eq!(env, decoded);
+
+        let resp = ClientHistoryResponse {
+            mac: "00:00:5e:00:53:01".into(),
+            range: "1h".into(),
+            total_rx_bytes: 1_234_567,
+            total_tx_bytes: 456_789,
+            points: vec![ClientHistoryPoint {
+                ts: 1_700_000_000_000,
+                rx_bps: 1000.0,
+                tx_bps: 500.0,
+            }],
+        };
+        let resp_json = serde_json::to_string(&resp).unwrap();
+        assert!(resp_json.contains("\"points\":[{\"ts\":"));
+        let decoded_resp: ClientHistoryResponse = serde_json::from_str(&resp_json).unwrap();
+        assert_eq!(resp, decoded_resp);
     }
 }

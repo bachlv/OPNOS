@@ -8,7 +8,8 @@ use opnsense_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
 use opnsense_agent::run_agent;
 use opnsense_server::{build_router, create_state, ServerConfig};
 use opnsense_shared::{
-    DevicesResponse, HealthResponse, HistoryResponse, LiveFrame, StatusResponse,
+    ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse, LiveFrame,
+    StatusResponse,
 };
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -75,6 +76,7 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
         wan_probes: vec![],
         tick_interval_ms: 250,
         devices_interval_ms: 5_000,
+        pf_poll_interval_secs: 1,
         probe_interval_ms: 5_000,
         mock_mode: true,
         dpinger_dir: "/nonexistent".into(),
@@ -86,11 +88,14 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
         run_agent(agent_cfg, shutdown_rx).await;
     });
 
-    // Wait until browser receives at least one Tick frame over /ws/live
+    // Wait until browser receives Tick, Devices, and ClientTraffic frames over /ws/live
     let mut saw_tick = false;
     let mut saw_devices = false;
+    let mut saw_client_traffic = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline && (!saw_tick || !saw_devices) {
+    while tokio::time::Instant::now() < deadline
+        && (!saw_tick || !saw_devices || !saw_client_traffic)
+    {
         if let Ok(Some(Ok(msg))) =
             tokio::time::timeout(Duration::from_secs(2), live_ws.next()).await
         {
@@ -106,6 +111,10 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
                             assert!(!d.devices.is_empty());
                             saw_devices = true;
                         }
+                        LiveFrame::ClientTraffic(ct) => {
+                            assert!(!ct.clients.is_empty());
+                            saw_client_traffic = true;
+                        }
                         _ => {}
                     }
                 }
@@ -114,6 +123,7 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     }
     assert!(saw_tick, "did not receive live Tick frame");
     assert!(saw_devices, "did not receive live Devices frame");
+    assert!(saw_client_traffic, "did not receive live ClientTraffic frame");
 
     // 4. Verify REST API endpoints
     let health_resp = app
@@ -206,6 +216,61 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     )
     .unwrap();
     assert!(!devices.devices.is_empty());
+    let active_dev = devices
+        .devices
+        .iter()
+        .find(|d| d.mac == "00:00:5e:00:53:06")
+        .expect("expected mock backup-nas device");
+    assert!(active_dev.rx_bps > 0.0, "expected non-zero live rx_bps");
+    assert!(active_dev.tx_bps > 0.0, "expected non-zero live tx_bps");
+    assert!(active_dev.total_rx_bytes > 0, "expected non-zero 24h total_rx_bytes");
+    assert!(active_dev.total_tx_bytes > 0, "expected non-zero 24h total_tx_bytes");
+    assert!(active_dev.active_flows > 0, "expected non-zero active_flows");
+    assert!(!active_dev.history_rx.is_empty(), "expected sparkline history_rx");
+
+    // Verify per-client history endpoint
+    let client_hist_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices/00:00:5e:00:53:06/history?range=15m")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(client_hist_resp.status(), StatusCode::OK);
+    let client_hist: ClientHistoryResponse = serde_json::from_slice(
+        &client_hist_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(client_hist.mac, "00:00:5e:00:53:06");
+    assert_eq!(client_hist.range, "15m");
+    assert!(!client_hist.points.is_empty());
+    assert!(client_hist.total_rx_bytes > 0);
+
+    let client_hist_24h_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices/00:00:5e:00:53:06/history?range=24h")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(client_hist_24h_resp.status(), StatusCode::OK);
+    let client_hist_24h: ClientHistoryResponse = serde_json::from_slice(
+        &client_hist_24h_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(client_hist_24h.range, "24h");
+    assert!(client_hist_24h.total_rx_bytes > 100_000_000_000);
 
     // 5. Shut down agent and verify server marks it disconnected
     let _ = shutdown_tx.send(true);
@@ -254,8 +319,10 @@ async fn spa_fallback_serves_index_html_and_assets() {
 
     for path in [
         "/",
+        "/clients",
+        "/clients?zone=IoT&mac=00:00:5e:00:53:08",
         "/devices",
-        "/devices?zone=IoT&mac=aa:bb:cc:dd:ee:ff",
+        "/devices?zone=IoT&mac=00:00:5e:00:53:08",
         "/interfaces",
         "/interfaces?iface=WAN",
         "/gateways",

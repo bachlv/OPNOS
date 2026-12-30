@@ -26,11 +26,13 @@ export function DualBarChart({
   data,
   height = 244,
   includeSeconds = false,
+  minScale = 10_000,
   emptyText = "Waiting for live telemetry…",
 }: {
   data: ThroughputPoint[];
   height?: number;
   includeSeconds?: boolean;
+  minScale?: number;
   emptyText?: string;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -67,7 +69,7 @@ export function DualBarChart({
       if (rx > maxDown) maxDown = rx;
       if (tx > maxUp) maxUp = tx;
     }
-    const maxAll = Math.max(10_000, maxDown, maxUp);
+    const maxAll = Math.max(minScale, maxDown, maxUp);
 
     const built: DualBarSlot[] = Array.from({ length: slots }, (_, i) => {
       if (seriesLen === 0) {
@@ -153,7 +155,7 @@ export function DualBarChart({
       upPath: uPath,
       xLabels: labels,
     };
-  }, [data, measuredW, svgH, includeSeconds]);
+  }, [data, measuredW, svgH, includeSeconds, minScale]);
 
   const activeBar = hoverIdx !== null && bars[hoverIdx]?.measured ? bars[hoverIdx] : null;
 
@@ -388,13 +390,17 @@ export function MiniSparkline({
       }).join("")
     : "";
 
+  const peakDown = safe.length > 0 ? Math.max(...safe) : 0;
+  const peakUp = safeUp.length > 0 ? Math.max(...safeUp) : 0;
+
   return (
     <svg
+      role={hasUp ? "img" : undefined}
+      aria-label={hasUp ? "Live rate sparkline: upload above baseline in blue, download below baseline in green" : undefined}
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       fill="none"
-      aria-hidden="true"
       className="shrink-0"
     >
       <line
@@ -412,7 +418,7 @@ export function MiniSparkline({
           strokeWidth={2}
           strokeLinecap="butt"
           shapeRendering="crispEdges"
-          opacity={0.92}
+          opacity={peakDown > 0 ? 0.92 : 0.35}
         />
       )}
       {upD && (
@@ -422,12 +428,15 @@ export function MiniSparkline({
           strokeWidth={2}
           strokeLinecap="butt"
           shapeRendering="crispEdges"
-          opacity={0.9}
+          opacity={peakUp > 0 ? 0.9 : 0.35}
         />
       )}
     </svg>
   );
 }
+
+/** Canonical alias matching HomeLab OS InlineSparkline */
+export const InlineSparkline = MiniSparkline;
 
 /** Interactive RTT Trend Sparkline for Gateways View */
 export function LatencySparkline({

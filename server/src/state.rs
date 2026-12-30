@@ -1,26 +1,74 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opnsense_shared::{
-    DeviceInfo, DeviceStatus, DevicesPayload, GatewayHistoryPoint, HelloPayload, HistoryPoint,
-    InterfaceHistoryPoint, LiveFrame, TickPayload,
+    ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry, ClientTrafficLivePayload,
+    ClientTrafficPayload, DeviceInfo, DeviceStatus, DevicesPayload, GatewayHistoryPoint,
+    HelloPayload, HistoryPoint, InterfaceHistoryPoint, LiveFrame, TickPayload,
 };
 use tokio::sync::{broadcast, Mutex, RwLock};
 
-use crate::db::Database;
+use crate::db::{ClientTrafficRollupRow, Database};
 
 pub const RING_CAPACITY: usize = 3600;
+pub const SPARKLINE_CAPACITY: usize = 30;
+const CLIENT_LIVE_RING_CAPACITY: usize = 450;
+const CLIENT_ROLLUP_BUCKET_MS: i64 = 60_000;
+const TWENTY_FOUR_HOURS_MS: i64 = 86_400_000;
 const ROLLUP_INTERVAL_MS: i64 = 10_000;
 const PRUNE_INTERVAL_MS: i64 = 3_600_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FlushStats {
     pub rollups_flushed: usize,
+    pub client_rollups_flushed: usize,
     pub devices_synced: bool,
     pub pruned_rollups: Option<usize>,
+    pub pruned_client_rollups: Option<usize>,
     pub checkpointed: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ClientLiveState {
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    pub active_flows: u32,
+    pub history_rx: VecDeque<f64>,
+    pub history_tx: VecDeque<f64>,
+    pub live_points: VecDeque<ClientHistoryPoint>,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+    pub first_seen_unix_ms: Option<i64>,
+    pub last_seen_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ClientRollupAccum {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps_sum: f64,
+    pub tx_bps_sum: f64,
+    pub count: u32,
+}
+
+impl ClientRollupAccum {
+    pub fn avg_rx_bps(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            round2(self.rx_bps_sum / (self.count as f64))
+        }
+    }
+
+    pub fn avg_tx_bps(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            round2(self.tx_bps_sum / (self.count as f64))
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +119,11 @@ pub struct InnerState {
     pub devices_ts_unix_ms: Option<i64>,
     pub pending_rollups: Vec<HistoryPoint>,
     pub devices_dirty: bool,
+    pub client_traffic: HashMap<String, ClientLiveState>,
+    pub pending_client_rollups: BTreeMap<(i64, String), ClientRollupAccum>,
+    persisted_client_24h_totals: HashMap<String, (u64, u64)>,
+    client_seed_totals: HashMap<String, (u64, u64)>,
+    flush_all_client_buckets: bool,
     last_persisted_devices: BTreeMap<String, DeviceFingerprint>,
     last_prune_ms: Option<i64>,
     rollup_bucket: Vec<HistoryPoint>,
@@ -93,8 +146,30 @@ impl AppState {
         if let Ok((ts, devs)) = db.load_devices() {
             inner.devices_ts_unix_ms = ts;
             inner.last_persisted_devices = device_fingerprints(&devs);
+            for dev in &devs {
+                let mac = dev.mac.to_ascii_lowercase();
+                let entry = inner.client_traffic.entry(mac).or_default();
+                if entry.first_seen_unix_ms.is_none() {
+                    entry.first_seen_unix_ms = ts;
+                }
+                if matches!(dev.status, DeviceStatus::Online) && entry.last_seen_unix_ms.is_none() {
+                    entry.last_seen_unix_ms = ts;
+                }
+            }
             inner.devices = devs;
             inner.devices_dirty = false;
+        }
+        let since_24h = now_unix_ms().saturating_sub(TWENTY_FOUR_HOURS_MS);
+        if let Ok(totals) = db.load_client_24h_totals(since_24h) {
+            for (mac, &(rx, tx)) in &totals {
+                let entry = inner
+                    .client_traffic
+                    .entry(mac.to_ascii_lowercase())
+                    .or_default();
+                entry.total_rx_bytes = rx;
+                entry.total_tx_bytes = tx;
+            }
+            inner.persisted_client_24h_totals = totals;
         }
         Arc::new(Self {
             token,
@@ -184,19 +259,154 @@ impl AppState {
     }
 
     pub async fn handle_devices(&self, payload: DevicesPayload) {
-        {
+        let enriched_payload = {
             let mut st = self.inner.write().await;
             let incoming_fp = device_fingerprints(&payload.devices);
             st.devices_dirty = incoming_fp != st.last_persisted_devices;
-            st.devices = payload.devices.clone();
+            for dev in &payload.devices {
+                let mac = dev.mac.to_ascii_lowercase();
+                let live = st.client_traffic.entry(mac).or_default();
+                if live.first_seen_unix_ms.is_none() {
+                    live.first_seen_unix_ms = Some(payload.ts_unix_ms);
+                }
+                if matches!(dev.status, DeviceStatus::Online) {
+                    live.last_seen_unix_ms = Some(payload.ts_unix_ms);
+                }
+            }
+            st.devices = payload.devices;
             st.devices_ts_unix_ms = Some(payload.ts_unix_ms);
-        }
+            DevicesPayload {
+                ts_unix_ms: payload.ts_unix_ms,
+                devices: enrich_devices(&st.devices, &st.client_traffic),
+            }
+        };
 
-        let _ = self.live_tx.send(LiveFrame::Devices(payload));
+        let _ = self.live_tx.send(LiveFrame::Devices(enriched_payload));
     }
 
-    /// Finalizes any in-progress partial 10s rollup bucket into `pending_rollups`
-    /// (called on graceful shutdown so the last few seconds of ticks are persisted).
+    pub async fn handle_client_traffic(&self, payload: ClientTrafficPayload) {
+        let live_entries = {
+            let mut st = self.inner.write().await;
+
+            if !payload.seed_totals.is_empty() {
+                for seed in payload.seed_totals {
+                    let mac = seed.mac.to_ascii_lowercase();
+                    st.client_seed_totals
+                        .insert(mac.clone(), (seed.total_rx_bytes, seed.total_tx_bytes));
+                    recompute_client_24h_total(&mut st, &mac);
+                }
+            }
+
+            let bucket_ts =
+                (payload.ts_unix_ms / CLIENT_ROLLUP_BUCKET_MS) * CLIENT_ROLLUP_BUCKET_MS;
+            let live_cutoff_ms = payload.ts_unix_ms.saturating_sub(15 * 60_000);
+            let mut entries = Vec::with_capacity(payload.clients.len());
+
+            for sample in payload.clients {
+                let mac = sample.mac.to_ascii_lowercase();
+                let rx_bps = if sample.rx_bps.is_finite() && sample.rx_bps > 0.0 {
+                    round2(sample.rx_bps)
+                } else {
+                    0.0
+                };
+                let tx_bps = if sample.tx_bps.is_finite() && sample.tx_bps > 0.0 {
+                    round2(sample.tx_bps)
+                } else {
+                    0.0
+                };
+
+                if sample.delta_rx_bytes > 0
+                    || sample.delta_tx_bytes > 0
+                    || rx_bps > 0.0
+                    || tx_bps > 0.0
+                {
+                    let accum = st
+                        .pending_client_rollups
+                        .entry((bucket_ts, mac.clone()))
+                        .or_default();
+                    accum.rx_bytes = accum.rx_bytes.saturating_add(sample.delta_rx_bytes);
+                    accum.tx_bytes = accum.tx_bytes.saturating_add(sample.delta_tx_bytes);
+                    accum.rx_bps_sum += rx_bps;
+                    accum.tx_bps_sum += tx_bps;
+                    accum.count = accum.count.saturating_add(1);
+                }
+
+                let (total_rx_bytes, total_tx_bytes) = {
+                    let live = st.client_traffic.entry(mac.clone()).or_default();
+                    live.rx_bps = rx_bps;
+                    live.tx_bps = tx_bps;
+                    live.active_flows = sample.active_flows;
+
+                    if live.history_rx.len() >= SPARKLINE_CAPACITY {
+                        live.history_rx.pop_front();
+                    }
+                    live.history_rx.push_back(rx_bps);
+
+                    if live.history_tx.len() >= SPARKLINE_CAPACITY {
+                        live.history_tx.pop_front();
+                    }
+                    live.history_tx.push_back(tx_bps);
+
+                    while let Some(front) = live.live_points.front() {
+                        if front.ts < live_cutoff_ms || live.live_points.len() >= CLIENT_LIVE_RING_CAPACITY {
+                            live.live_points.pop_front();
+                        } else {
+                            break;
+                        }
+                    }
+                    live.live_points.push_back(ClientHistoryPoint {
+                        ts: payload.ts_unix_ms,
+                        rx_bps,
+                        tx_bps,
+                    });
+
+                    live.total_rx_bytes = live.total_rx_bytes.saturating_add(sample.delta_rx_bytes);
+                    live.total_tx_bytes = live.total_tx_bytes.saturating_add(sample.delta_tx_bytes);
+
+                    if live.first_seen_unix_ms.is_none() {
+                        live.first_seen_unix_ms = Some(payload.ts_unix_ms);
+                    }
+                    if sample.active_flows > 0
+                        || sample.delta_rx_bytes > 0
+                        || sample.delta_tx_bytes > 0
+                    {
+                        live.last_seen_unix_ms = Some(payload.ts_unix_ms);
+                    }
+
+                    (live.total_rx_bytes, live.total_tx_bytes)
+                };
+
+                entries.push(ClientTrafficLiveEntry {
+                    mac,
+                    rx_bps,
+                    tx_bps,
+                    total_rx_bytes,
+                    total_tx_bytes,
+                    active_flows: sample.active_flows,
+                });
+            }
+
+            entries
+        };
+
+        if !live_entries.is_empty() {
+            let _ = self.live_tx.send(LiveFrame::ClientTraffic(ClientTrafficLivePayload {
+                ts_unix_ms: payload.ts_unix_ms,
+                clients: live_entries,
+            }));
+        }
+    }
+
+    pub async fn enriched_devices(&self) -> (Option<i64>, Vec<DeviceInfo>) {
+        let st = self.inner.read().await;
+        (
+            st.devices_ts_unix_ms,
+            enrich_devices(&st.devices, &st.client_traffic),
+        )
+    }
+
+    /// Finalizes any in-progress partial 10s system rollup bucket and marks active 60s
+    /// client traffic buckets ready to flush (called on graceful shutdown).
     pub async fn finalize_rollup_bucket(&self) {
         let mut st = self.inner.write().await;
         if !st.rollup_bucket.is_empty() {
@@ -206,10 +416,11 @@ impl AppState {
             st.last_rollup_ts_ms = Some(ts);
             st.pending_rollups.push(avg);
         }
+        st.flush_all_client_buckets = true;
     }
 
-    /// Flushes buffered 10s rollups, changed devices, and (at most hourly) retention
-    /// pruning + WAL checkpoint to SQLite.
+    /// Flushes buffered 10s system rollups, 60s per-client traffic rollups, changed devices,
+    /// and (at most hourly) retention pruning + WAL checkpoint to SQLite in a single batch commit.
     pub async fn flush_to_db(&self) -> FlushStats {
         self.flush_to_db_at(now_unix_ms()).await
     }
@@ -217,9 +428,28 @@ impl AppState {
     pub async fn flush_to_db_at(&self, now_ms: i64) -> FlushStats {
         let _flush_guard = self.flush_lock.lock().await;
 
-        let (rollups, devices_to_sync, should_prune) = {
+        let current_minute_ts = (now_ms / CLIENT_ROLLUP_BUCKET_MS) * CLIENT_ROLLUP_BUCKET_MS;
+
+        let (rollups, client_keys, client_rollups, devices_to_sync, should_prune) = {
             let st = self.inner.read().await;
             let rollups = st.pending_rollups.clone();
+
+            let mut client_keys = Vec::new();
+            let mut client_rollups = Vec::new();
+            for ((bucket_ts, mac), accum) in &st.pending_client_rollups {
+                if st.flush_all_client_buckets || *bucket_ts < current_minute_ts {
+                    client_keys.push((*bucket_ts, mac.clone()));
+                    client_rollups.push(ClientTrafficRollupRow {
+                        ts: *bucket_ts,
+                        mac: mac.clone(),
+                        rx_bytes: accum.rx_bytes,
+                        tx_bytes: accum.tx_bytes,
+                        rx_bps: accum.avg_rx_bps(),
+                        tx_bps: accum.avg_tx_bps(),
+                    });
+                }
+            }
+
             let devices_to_sync = if st.devices_dirty {
                 Some((st.devices_ts_unix_ms.unwrap_or(now_ms), st.devices.clone()))
             } else {
@@ -229,11 +459,22 @@ impl AppState {
                 None => true,
                 Some(last) => now_ms.saturating_sub(last) >= PRUNE_INTERVAL_MS,
             };
-            (rollups, devices_to_sync, should_prune)
+            (
+                rollups,
+                client_keys,
+                client_rollups,
+                devices_to_sync,
+                should_prune,
+            )
         };
 
         let rollup_count = rollups.len();
-        if rollup_count == 0 && devices_to_sync.is_none() && !should_prune {
+        let client_rollup_count = client_rollups.len();
+        if rollup_count == 0
+            && client_rollup_count == 0
+            && devices_to_sync.is_none()
+            && !should_prune
+        {
             return FlushStats::default();
         }
 
@@ -241,39 +482,38 @@ impl AppState {
         let flushed_devices_fp = devices_to_sync
             .as_ref()
             .map(|(_, devs)| device_fingerprints(devs));
+        let since_24h = now_ms.saturating_sub(TWENTY_FOUR_HOURS_MS);
 
         let db_result = tokio::task::spawn_blocking(move || {
-            let mut rollups_ok = true;
+            let mut batch_ok = true;
             let mut rollups_written = 0usize;
-            if !rollups.is_empty() {
-                match db.insert_rollups_batch(&rollups) {
+            let mut client_rollups_written = 0usize;
+            let mut devices_ok = false;
+
+            if !rollups.is_empty() || !client_rollups.is_empty() || devices_to_sync.is_some() {
+                let devices_ref = devices_to_sync
+                    .as_ref()
+                    .map(|(ts, devs)| (*ts, devs.as_slice()));
+                match db.flush_telemetry_batch(&rollups, &client_rollups, devices_ref) {
                     Ok(()) => {
                         rollups_written = rollups.len();
+                        client_rollups_written = client_rollups.len();
+                        devices_ok = devices_to_sync.is_some();
                     }
                     Err(err) => {
-                        rollups_ok = false;
+                        batch_ok = false;
                         tracing::warn!(
                             error = %err,
-                            count = rollups.len(),
-                            "failed to batch insert rollups"
+                            rollups = rollups.len(),
+                            client_rollups = client_rollups.len(),
+                            "failed to flush telemetry batch to SQLite"
                         );
                     }
                 }
             }
 
-            let mut devices_ok = false;
-            if let Some((ts_ms, ref devs)) = devices_to_sync {
-                match db.sync_devices(ts_ms, devs) {
-                    Ok(()) => {
-                        devices_ok = true;
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, count = devs.len(), "failed to sync devices");
-                    }
-                }
-            }
-
             let mut pruned = None;
+            let mut pruned_client = None;
             let mut checkpointed = false;
             if should_prune {
                 match db.prune_old_rollups(now_ms) {
@@ -282,6 +522,14 @@ impl AppState {
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "failed to prune old rollups");
+                    }
+                }
+                match db.prune_old_client_traffic(now_ms) {
+                    Ok(deleted) => {
+                        pruned_client = Some(deleted);
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to prune old client traffic rollups");
                     }
                 }
                 match db.wal_checkpoint_truncate() {
@@ -300,11 +548,35 @@ impl AppState {
                 }
             }
 
-            (rollups_ok, rollups_written, devices_ok, pruned, checkpointed)
+            let refreshed_24h = if (batch_ok && client_rollups_written > 0) || should_prune {
+                db.load_client_24h_totals(since_24h).ok()
+            } else {
+                None
+            };
+
+            (
+                batch_ok,
+                rollups_written,
+                client_rollups_written,
+                devices_ok,
+                pruned,
+                pruned_client,
+                checkpointed,
+                refreshed_24h,
+            )
         })
         .await;
 
-        let (rollups_ok, rollups_written, devices_ok, pruned, checkpointed) = match db_result {
+        let (
+            batch_ok,
+            rollups_written,
+            client_rollups_written,
+            devices_ok,
+            pruned,
+            pruned_client,
+            checkpointed,
+            refreshed_24h,
+        ) = match db_result {
             Ok(res) => res,
             Err(err) => {
                 tracing::warn!(error = %err, "DB flush task failed");
@@ -314,27 +586,49 @@ impl AppState {
 
         {
             let mut st = self.inner.write().await;
-            if rollups_ok && rollup_count > 0 {
-                let drain_n = rollup_count.min(st.pending_rollups.len());
-                st.pending_rollups.drain(..drain_n);
-            }
-            if devices_ok {
-                if let Some(fp) = flushed_devices_fp {
-                    st.last_persisted_devices = fp;
-                    st.devices_dirty =
-                        device_fingerprints(&st.devices) != st.last_persisted_devices;
+            if batch_ok {
+                if rollup_count > 0 {
+                    let drain_n = rollup_count.min(st.pending_rollups.len());
+                    st.pending_rollups.drain(..drain_n);
+                }
+                if client_rollup_count > 0 {
+                    for key in &client_keys {
+                        st.pending_client_rollups.remove(key);
+                    }
+                }
+                if st.flush_all_client_buckets {
+                    st.flush_all_client_buckets = false;
+                }
+                if devices_ok {
+                    if let Some(fp) = flushed_devices_fp {
+                        st.last_persisted_devices = fp;
+                        st.devices_dirty =
+                            device_fingerprints(&st.devices) != st.last_persisted_devices;
+                    }
                 }
             }
-            if pruned.is_some() || checkpointed {
+            if let Some(totals) = refreshed_24h {
+                st.persisted_client_24h_totals = totals;
+                recompute_all_client_24h_totals(&mut st, since_24h);
+            }
+            if pruned.is_some() || pruned_client.is_some() || checkpointed {
                 st.last_prune_ms = Some(now_ms);
             }
         }
 
-        if rollups_written > 0 || devices_ok || pruned.unwrap_or(0) > 0 || checkpointed {
+        if rollups_written > 0
+            || client_rollups_written > 0
+            || devices_ok
+            || pruned.unwrap_or(0) > 0
+            || pruned_client.unwrap_or(0) > 0
+            || checkpointed
+        {
             tracing::debug!(
                 rollups_flushed = rollups_written,
+                client_rollups_flushed = client_rollups_written,
                 devices_synced = devices_ok,
                 pruned_rollups = ?pruned,
+                pruned_client_rollups = ?pruned_client,
                 checkpointed,
                 "flushed buffered telemetry to SQLite"
             );
@@ -342,8 +636,10 @@ impl AppState {
 
         FlushStats {
             rollups_flushed: rollups_written,
+            client_rollups_flushed: client_rollups_written,
             devices_synced: devices_ok,
             pruned_rollups: pruned,
+            pruned_client_rollups: pruned_client,
             checkpointed,
         }
     }
@@ -396,9 +692,128 @@ impl AppState {
             agent_connected: st.agent_connected,
             hello: st.hello.clone(),
             latest_tick: st.latest_tick.clone(),
-            devices: st.devices.clone(),
+            devices: enrich_devices(&st.devices, &st.client_traffic),
             devices_ts_unix_ms: st.devices_ts_unix_ms,
             history,
+        }
+    }
+
+    pub async fn query_client_history(&self, raw_mac: &str, range: &str) -> ClientHistoryResponse {
+        let mac = raw_mac.trim().to_ascii_lowercase();
+        let now_ms = now_unix_ms();
+        let (canonical_range, window_ms, bucket_ms) = match range {
+            "15m" => ("15m", 15 * 60_000_i64, 5_000_i64),
+            "1h" => ("1h", 3_600_000_i64, 60_000_i64),
+            "6h" => ("6h", 6 * 3_600_000_i64, 300_000_i64),
+            "24h" => ("24h", 24 * 3_600_000_i64, 900_000_i64),
+            _ => ("1h", 3_600_000_i64, 60_000_i64),
+        };
+        let since_ms = now_ms.saturating_sub(window_ms);
+
+        // Snapshot pending RAM rollups + 15m live points BEFORE querying SQLite (race-free).
+        let (pending_rows, live_points, seed_totals) = {
+            let st = self.inner.read().await;
+            let pending_rows: Vec<ClientTrafficRollupRow> = st
+                .pending_client_rollups
+                .iter()
+                .filter(|((ts, m), _)| *ts >= since_ms && m == &mac)
+                .map(|((ts, m), accum)| ClientTrafficRollupRow {
+                    ts: *ts,
+                    mac: m.clone(),
+                    rx_bytes: accum.rx_bytes,
+                    tx_bytes: accum.tx_bytes,
+                    rx_bps: accum.avg_rx_bps(),
+                    tx_bps: accum.avg_tx_bps(),
+                })
+                .collect();
+            let live_points: Vec<ClientHistoryPoint> = st
+                .client_traffic
+                .get(&mac)
+                .map(|live| {
+                    live.live_points
+                        .iter()
+                        .filter(|p| p.ts >= since_ms)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let seed_totals = st.client_seed_totals.get(&mac).copied();
+            (pending_rows, live_points, seed_totals)
+        };
+
+        let db = self.db.clone();
+        let mac_query = mac.clone();
+        let persisted_rows = tokio::task::spawn_blocking(move || {
+            db.query_client_traffic_rollups(&mac_query, since_ms)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+
+        // Merge persisted SQLite rows + unflushed RAM buckets by 60s bucket timestamp
+        let mut merged_buckets: BTreeMap<i64, ClientTrafficRollupRow> = BTreeMap::new();
+        for row in persisted_rows {
+            merged_buckets.insert(row.ts, row);
+        }
+        for row in pending_rows {
+            merged_buckets
+                .entry(row.ts)
+                .and_modify(|existing| {
+                    // Only combine if the same minute was partially flushed before restart;
+                    // for identical pending/persisted snapshot during concurrent flush, max prevents double-count.
+                    existing.rx_bytes = existing.rx_bytes.max(row.rx_bytes);
+                    existing.tx_bytes = existing.tx_bytes.max(row.tx_bytes);
+                    existing.rx_bps = row.rx_bps;
+                    existing.tx_bps = row.tx_bps;
+                })
+                .or_insert(row);
+        }
+
+        let mut total_rx_bytes: u64 = 0;
+        let mut total_tx_bytes: u64 = 0;
+        for row in merged_buckets.values() {
+            total_rx_bytes = total_rx_bytes.saturating_add(row.rx_bytes);
+            total_tx_bytes = total_tx_bytes.saturating_add(row.tx_bytes);
+        }
+        if canonical_range == "24h" {
+            if let Some((seed_rx, seed_tx)) = seed_totals {
+                total_rx_bytes = total_rx_bytes.saturating_add(seed_rx);
+                total_tx_bytes = total_tx_bytes.saturating_add(seed_tx);
+            }
+        }
+
+        let points = if canonical_range == "15m" && !live_points.is_empty() {
+            let earliest_live_ts = live_points.first().map(|p| p.ts).unwrap_or(now_ms);
+            let mut combined: Vec<ClientHistoryPoint> = merged_buckets
+                .values()
+                .filter(|r| r.ts + CLIENT_ROLLUP_BUCKET_MS <= earliest_live_ts)
+                .map(|r| ClientHistoryPoint {
+                    ts: r.ts,
+                    rx_bps: r.rx_bps,
+                    tx_bps: r.tx_bps,
+                })
+                .collect();
+            combined.extend(downsample_client_points(&live_points, bucket_ms));
+            combined
+        } else {
+            let raw_points: Vec<ClientHistoryPoint> = merged_buckets
+                .values()
+                .map(|r| ClientHistoryPoint {
+                    ts: r.ts,
+                    rx_bps: r.rx_bps,
+                    tx_bps: r.tx_bps,
+                })
+                .collect();
+            downsample_client_points(&raw_points, bucket_ms)
+        };
+
+        ClientHistoryResponse {
+            mac,
+            range: canonical_range.to_string(),
+            total_rx_bytes,
+            total_tx_bytes,
+            points,
         }
     }
 
@@ -462,6 +877,107 @@ impl AppState {
                 ("2m".to_string(), 1, pts)
             }
         }
+    }
+}
+
+pub fn downsample_client_points(
+    points: &[ClientHistoryPoint],
+    bucket_ms: i64,
+) -> Vec<ClientHistoryPoint> {
+    if points.is_empty() || bucket_ms <= 0 {
+        return points.to_vec();
+    }
+    let mut buckets: BTreeMap<i64, (f64, f64, u32)> = BTreeMap::new();
+    for p in points {
+        let key = (p.ts / bucket_ms) * bucket_ms;
+        let entry = buckets.entry(key).or_insert((0.0, 0.0, 0));
+        entry.0 += p.rx_bps;
+        entry.1 += p.tx_bps;
+        entry.2 += 1;
+    }
+    buckets
+        .into_iter()
+        .map(|(ts, (rx_sum, tx_sum, count))| {
+            let c = count.max(1) as f64;
+            ClientHistoryPoint {
+                ts,
+                rx_bps: round2(rx_sum / c),
+                tx_bps: round2(tx_sum / c),
+            }
+        })
+        .collect()
+}
+
+fn enrich_devices(
+    devices: &[DeviceInfo],
+    client_traffic: &HashMap<String, ClientLiveState>,
+) -> Vec<DeviceInfo> {
+    devices
+        .iter()
+        .map(|dev| {
+            let mut out = dev.clone();
+            let mac = dev.mac.to_ascii_lowercase();
+            if let Some(live) = client_traffic.get(&mac) {
+                out.rx_bps = live.rx_bps;
+                out.tx_bps = live.tx_bps;
+                out.total_rx_bytes = live.total_rx_bytes;
+                out.total_tx_bytes = live.total_tx_bytes;
+                out.active_flows = live.active_flows;
+                out.history_rx = live.history_rx.iter().copied().collect();
+                out.history_tx = live.history_tx.iter().copied().collect();
+                out.first_seen_unix_ms = live.first_seen_unix_ms;
+                out.last_seen_unix_ms = live.last_seen_unix_ms;
+            }
+            out
+        })
+        .collect()
+}
+
+fn recompute_client_24h_total(st: &mut InnerState, mac: &str) {
+    let since_24h = now_unix_ms().saturating_sub(TWENTY_FOUR_HOURS_MS);
+    let (mut rx, mut tx) = st
+        .persisted_client_24h_totals
+        .get(mac)
+        .copied()
+        .unwrap_or((0, 0));
+    if let Some(&(seed_rx, seed_tx)) = st.client_seed_totals.get(mac) {
+        rx = rx.saturating_add(seed_rx);
+        tx = tx.saturating_add(seed_tx);
+    }
+    for ((ts, m), accum) in &st.pending_client_rollups {
+        if *ts >= since_24h && m == mac {
+            rx = rx.saturating_add(accum.rx_bytes);
+            tx = tx.saturating_add(accum.tx_bytes);
+        }
+    }
+    let live = st.client_traffic.entry(mac.to_string()).or_default();
+    live.total_rx_bytes = rx;
+    live.total_tx_bytes = tx;
+}
+
+fn recompute_all_client_24h_totals(st: &mut InnerState, since_24h: i64) {
+    let mut totals: HashMap<String, (u64, u64)> = st.persisted_client_24h_totals.clone();
+    for (mac, &(seed_rx, seed_tx)) in &st.client_seed_totals {
+        let e = totals.entry(mac.clone()).or_insert((0, 0));
+        e.0 = e.0.saturating_add(seed_rx);
+        e.1 = e.1.saturating_add(seed_tx);
+    }
+    for ((ts, mac), accum) in &st.pending_client_rollups {
+        if *ts >= since_24h {
+            let e = totals.entry(mac.clone()).or_insert((0, 0));
+            e.0 = e.0.saturating_add(accum.rx_bytes);
+            e.1 = e.1.saturating_add(accum.tx_bytes);
+        }
+    }
+    for (mac, live) in &mut st.client_traffic {
+        let (rx, tx) = totals.get(mac).copied().unwrap_or((0, 0));
+        live.total_rx_bytes = rx;
+        live.total_tx_bytes = tx;
+    }
+    for (mac, (rx, tx)) in totals {
+        let live = st.client_traffic.entry(mac).or_default();
+        live.total_rx_bytes = rx;
+        live.total_tx_bytes = tx;
     }
 }
 
@@ -623,6 +1139,15 @@ mod tests {
             iface_label: "LAN".into(),
             lease_expiry_unix: lease_expiry,
             status: DeviceStatus::Online,
+            rx_bps: 0.0,
+            tx_bps: 0.0,
+            total_rx_bytes: 0,
+            total_tx_bytes: 0,
+            active_flows: 0,
+            history_rx: vec![],
+            history_tx: vec![],
+            first_seen_unix_ms: None,
+            last_seen_unix_ms: None,
         }
     }
 
@@ -821,5 +1346,119 @@ mod tests {
         assert_eq!(s3.pruned_rollups, Some(1));
         assert!(s3.checkpointed);
         assert!(state.db.query_rollups(0).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn client_traffic_sparkline_24h_totals_flush_hydration_and_history() {
+        use opnsense_shared::ClientTrafficSample;
+
+        let db = Database::open(":memory:").unwrap();
+        let now = now_unix_ms();
+        let mac = "00:00:5e:00:53:01";
+
+        // Seed an older persisted client rollup 3 hours ago directly in SQLite
+        let older_bucket = ((now - 3 * 3_600_000) / CLIENT_ROLLUP_BUCKET_MS) * CLIENT_ROLLUP_BUCKET_MS;
+        db.insert_client_traffic_batch(&[ClientTrafficRollupRow {
+            ts: older_bucket,
+            mac: mac.into(),
+            rx_bytes: 1_000_000,
+            tx_bytes: 250_000,
+            rx_bps: 16_666.67,
+            tx_bps: 4_166.67,
+        }])
+        .unwrap();
+
+        let state = AppState::new("tok".into(), db.clone());
+
+        // Startup hydration must immediately load 24h totals from SQLite
+        state
+            .handle_devices(DevicesPayload {
+                ts_unix_ms: now - 120_000,
+                devices: vec![make_device(mac, "studio-mac", None)],
+            })
+            .await;
+        let (_, devs_initial) = state.enriched_devices().await;
+        assert_eq!(devs_initial[0].total_rx_bytes, 1_000_000);
+        assert_eq!(devs_initial[0].total_tx_bytes, 250_000);
+
+        // Push 35 live samples across two minutes (previous completed minute + current minute)
+        // to test sparkline ring buffer capping at 30 and pending rollup accumulation.
+        let prev_min_start = ((now / CLIENT_ROLLUP_BUCKET_MS) - 1) * CLIENT_ROLLUP_BUCKET_MS;
+        for i in 0..35_i64 {
+            let ts = if i < 20 {
+                prev_min_start + i * 2_000
+            } else {
+                prev_min_start + 60_000 + (i - 20) * 2_000
+            };
+            state
+                .handle_client_traffic(ClientTrafficPayload {
+                    ts_unix_ms: ts,
+                    seed_totals: vec![],
+                    clients: vec![ClientTrafficSample {
+                        mac: mac.into(),
+                        rx_bps: 5_000.0 + (i as f64) * 100.0,
+                        tx_bps: 1_000.0 + (i as f64) * 50.0,
+                        delta_rx_bytes: 10_000,
+                        delta_tx_bytes: 2_000,
+                        active_flows: 12,
+                    }],
+                })
+                .await;
+        }
+
+        let (_, devs) = state.enriched_devices().await;
+        assert_eq!(devs[0].history_rx.len(), SPARKLINE_CAPACITY);
+        assert_eq!(devs[0].history_tx.len(), SPARKLINE_CAPACITY);
+        assert_eq!(devs[0].active_flows, 12);
+        // 1_000_000 persisted + 35 * 10_000 live = 1_350_000
+        assert_eq!(devs[0].total_rx_bytes, 1_350_000);
+        assert_eq!(devs[0].total_tx_bytes, 320_000);
+        // Still buffered in RAM (SQLite only has the 1 seeded row so far)
+        assert_eq!(
+            state.db.query_client_traffic_rollups(mac, 0).unwrap().len(),
+            1
+        );
+
+        // /api/devices/{mac}/history?range=6h must combine SQLite + unflushed RAM rollups!
+        let hist_6h = state.query_client_history(mac, "6h").await;
+        assert_eq!(hist_6h.range, "6h");
+        assert_eq!(hist_6h.total_rx_bytes, 1_350_000);
+        assert_eq!(hist_6h.total_tx_bytes, 320_000);
+        assert!(hist_6h.points.len() >= 2);
+
+        // /api/devices/{mac}/history?range=15m uses high-res live points
+        let hist_15m = state.query_client_history(mac, "15m").await;
+        assert_eq!(hist_15m.range, "15m");
+        assert_eq!(hist_15m.total_rx_bytes, 350_000);
+        assert_eq!(hist_15m.total_tx_bytes, 70_000);
+        assert!(hist_15m.points.len() >= 5);
+
+        // Periodic flush writes ONLY completed minute bucket (prev_min_start), keeping active minute in RAM
+        let stats1 = state.flush_to_db_at(now).await;
+        assert_eq!(stats1.client_rollups_flushed, 1);
+        assert_eq!(
+            state.db.query_client_traffic_rollups(mac, 0).unwrap().len(),
+            2
+        );
+        // Total 24h must remain exact (no double counting after flush!)
+        let (_, devs_after_flush) = state.enriched_devices().await;
+        assert_eq!(devs_after_flush[0].total_rx_bytes, 1_350_000);
+        assert_eq!(devs_after_flush[0].total_tx_bytes, 320_000);
+
+        // Shutdown finalize + flush persists the remaining active minute bucket
+        state.finalize_rollup_bucket().await;
+        let stats2 = state.flush_to_db_at(now).await;
+        assert_eq!(stats2.client_rollups_flushed, 1);
+        assert!(state.inner.read().await.pending_client_rollups.is_empty());
+        assert_eq!(
+            state.db.query_client_traffic_rollups(mac, 0).unwrap().len(),
+            3
+        );
+
+        // Simulate restart: new AppState hydrates exact 24h totals from SQLite
+        let restarted = AppState::new("tok".into(), db);
+        let (_, restarted_devs) = restarted.enriched_devices().await;
+        assert_eq!(restarted_devs[0].total_rx_bytes, 1_350_000);
+        assert_eq!(restarted_devs[0].total_tx_bytes, 320_000);
     }
 }

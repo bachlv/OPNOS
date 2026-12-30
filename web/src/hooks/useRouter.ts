@@ -12,17 +12,21 @@ const SECTION_PATHS: Record<NavSection, string> = {
   overview: "/",
   interfaces: "/interfaces",
   gateways: "/gateways",
-  devices: "/devices",
+  clients: "/clients",
 };
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: "Overview — OPNsense OS",
   interfaces: "Interfaces — OPNsense OS",
   gateways: "Gateways — OPNsense OS",
-  devices: "Devices — OPNsense OS",
+  clients: "Clients — OPNsense OS",
 };
 
-function parseLocation(loc: Location): { route: AppRoute; unknownPath: boolean } {
+function parseLocation(loc: Location): {
+  route: AppRoute;
+  unknownPath: boolean;
+  canonicalize: boolean;
+} {
   const rawPath = loc.pathname.replace(/\/+$/, "").toLowerCase() || "/";
   const params = new URLSearchParams(loc.search);
   const iface = params.get("iface")?.trim() || undefined;
@@ -31,15 +35,17 @@ function parseLocation(loc: Location): { route: AppRoute; unknownPath: boolean }
 
   switch (rawPath) {
     case "/":
-      return { route: { section: "overview", mac }, unknownPath: false };
+      return { route: { section: "overview", mac }, unknownPath: false, canonicalize: false };
     case "/interfaces":
-      return { route: { section: "interfaces", iface }, unknownPath: false };
+      return { route: { section: "interfaces", iface }, unknownPath: false, canonicalize: false };
     case "/gateways":
-      return { route: { section: "gateways" }, unknownPath: false };
+      return { route: { section: "gateways" }, unknownPath: false, canonicalize: false };
+    case "/clients":
+      return { route: { section: "clients", mac, zone }, unknownPath: false, canonicalize: false };
     case "/devices":
-      return { route: { section: "devices", mac, zone }, unknownPath: false };
+      return { route: { section: "clients", mac, zone }, unknownPath: false, canonicalize: true };
     default:
-      return { route: { section: "overview" }, unknownPath: true };
+      return { route: { section: "overview" }, unknownPath: true, canonicalize: false };
   }
 }
 
@@ -50,10 +56,10 @@ export function buildRouteUrl(route: AppRoute): string {
   if (route.section === "interfaces" && route.iface) {
     params.set("iface", route.iface);
   }
-  if (route.section === "devices" && route.zone && route.zone !== "All") {
+  if (route.section === "clients" && route.zone && route.zone !== "All") {
     params.set("zone", route.zone);
   }
-  if ((route.section === "devices" || route.section === "overview") && route.mac) {
+  if ((route.section === "clients" || route.section === "overview") && route.mac) {
     params.set("mac", route.mac);
   }
 
@@ -67,6 +73,12 @@ export function useRouter() {
     if (parsed.unknownPath) {
       try {
         window.history.replaceState(null, "", "/");
+      } catch {
+        // ignore history errors in restricted contexts
+      }
+    } else if (parsed.canonicalize) {
+      try {
+        window.history.replaceState(null, "", buildRouteUrl(parsed.route));
       } catch {
         // ignore history errors in restricted contexts
       }
@@ -86,6 +98,12 @@ export function useRouter() {
       if (parsed.unknownPath) {
         try {
           window.history.replaceState(null, "", "/");
+        } catch {
+          // ignore
+        }
+      } else if (parsed.canonicalize) {
+        try {
+          window.history.replaceState(null, "", buildRouteUrl(parsed.route));
         } catch {
           // ignore
         }

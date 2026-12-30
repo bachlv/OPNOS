@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  ClientTrafficLivePayload,
   DeviceInfo,
   HelloPayload,
   HistoryPoint,
@@ -8,6 +9,43 @@ import type {
   LiveFrame,
   TickPayload,
 } from "../types";
+
+const SPARKLINE_MAX = 30;
+
+function mergeClientTraffic(
+  devices: DeviceInfo[],
+  frame: ClientTrafficLivePayload,
+): DeviceInfo[] {
+  if (devices.length === 0) return devices;
+  const byMac = new Map(frame.clients.map((c) => [c.mac.toLowerCase(), c]));
+  return devices.map((dev) => {
+    const hit = byMac.get(dev.mac.toLowerCase());
+    const nextRx = hit ? hit.rx_bps : 0;
+    const nextTx = hit ? hit.tx_bps : 0;
+    const prevRx = dev.history_rx ?? [];
+    const prevTx = dev.history_tx ?? [];
+    const history_rx =
+      prevRx.length >= SPARKLINE_MAX
+        ? [...prevRx.slice(prevRx.length - SPARKLINE_MAX + 1), nextRx]
+        : [...prevRx, nextRx];
+    const history_tx =
+      prevTx.length >= SPARKLINE_MAX
+        ? [...prevTx.slice(prevTx.length - SPARKLINE_MAX + 1), nextTx]
+        : [...prevTx, nextTx];
+    const active = hit && (hit.active_flows > 0 || hit.rx_bps > 0 || hit.tx_bps > 0);
+    return {
+      ...dev,
+      rx_bps: nextRx,
+      tx_bps: nextTx,
+      total_rx_bytes: hit ? hit.total_rx_bytes : dev.total_rx_bytes,
+      total_tx_bytes: hit ? hit.total_tx_bytes : dev.total_tx_bytes,
+      active_flows: hit ? hit.active_flows : 0,
+      history_rx,
+      history_tx,
+      last_seen_unix_ms: active ? frame.ts_unix_ms : dev.last_seen_unix_ms,
+    };
+  });
+}
 
 export interface TelemetryState {
   wsConnected: boolean;
@@ -235,6 +273,22 @@ export function useTelemetry(): TelemetryState {
                 setDevicesTsMs(frame.ts_unix_ms);
               }
               break;
+            case "client_traffic": {
+              const base = bufferedDevicesRef.current?.devices;
+              if (base && base.length > 0) {
+                const updated = mergeClientTraffic(base, frame);
+                bufferedDevicesRef.current = {
+                  devices: updated,
+                  ts: bufferedDevicesRef.current?.ts ?? frame.ts_unix_ms,
+                };
+                if (!pausedRef.current) {
+                  setDevices(updated);
+                }
+              } else if (!pausedRef.current) {
+                setDevices((prev) => mergeClientTraffic(prev, frame));
+              }
+              break;
+            }
             case "agent_status":
               setAgentConnected(frame.connected);
               if (frame.hello) setHello(frame.hello);

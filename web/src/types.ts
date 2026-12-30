@@ -79,11 +79,59 @@ export interface DeviceInfo {
   iface_label: string;
   lease_expiry_unix?: number;
   status: DeviceStatus;
+  /** Client download rate in bytes/sec */
+  rx_bps: number;
+  /** Client upload rate in bytes/sec */
+  tx_bps: number;
+  /** Rolling 24h cumulative download bytes */
+  total_rx_bytes: number;
+  /** Rolling 24h cumulative upload bytes */
+  total_tx_bytes: number;
+  /** Active PF states attributed to this client */
+  active_flows: number;
+  /** Recent ~30 live RX bytes/sec samples for inline table sparkline */
+  history_rx?: number[];
+  /** Recent ~30 live TX bytes/sec samples for inline table sparkline */
+  history_tx?: number[];
+  /** First seen Unix ms */
+  first_seen_unix_ms?: number;
+  /** Last seen online/active Unix ms */
+  last_seen_unix_ms?: number;
 }
 
 export interface DevicesPayload {
   ts_unix_ms: number;
   devices: DeviceInfo[];
+}
+
+export interface ClientTrafficLiveEntry {
+  mac: string;
+  rx_bps: number;
+  tx_bps: number;
+  total_rx_bytes: number;
+  total_tx_bytes: number;
+  active_flows: number;
+}
+
+export interface ClientTrafficLivePayload {
+  ts_unix_ms: number;
+  clients: ClientTrafficLiveEntry[];
+}
+
+export type ClientHistoryRange = "15m" | "1h" | "6h" | "24h";
+
+export interface ClientHistoryPoint {
+  ts: number;
+  rx_bps: number;
+  tx_bps: number;
+}
+
+export interface ClientHistoryResponse {
+  mac: string;
+  range: ClientHistoryRange;
+  total_rx_bytes: number;
+  total_tx_bytes: number;
+  points: ClientHistoryPoint[];
 }
 
 export interface InterfaceHistoryPoint {
@@ -131,6 +179,7 @@ export type LiveFrame =
     }
   | ({ type: "tick" } & TickPayload)
   | ({ type: "devices" } & DevicesPayload)
+  | ({ type: "client_traffic" } & ClientTrafficLivePayload)
   | {
       type: "agent_status";
       connected: boolean;

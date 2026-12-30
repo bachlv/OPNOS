@@ -280,14 +280,17 @@
     border-radius: 0 8px 8px 0;
   }
 
+  .u5-tbl tbody tr.selected td,
   .u5-table tbody tr.selected td {
     background: var(--u5-selected);
   }
 
+  .u5-tbl tbody tr.selected td:first-child,
   .u5-table tbody tr.selected td:first-child {
     border-radius: 8px 0 0 8px;
   }
 
+  .u5-tbl tbody tr.selected td:last-child,
   .u5-table tbody tr.selected td:last-child {
     border-radius: 0 8px 8px 0;
   }

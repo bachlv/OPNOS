@@ -3,6 +3,7 @@ import { Globe, Shield } from "lucide-react";
 import {
   formatBps,
   formatBpsCompact,
+  formatClientRateCompact,
   formatGb,
   formatMemGbPair,
   formatRtt,
@@ -276,9 +277,17 @@ export function OverviewView({
 
   const activeClientTiles = useMemo(() => {
     const pool = onlineDevices.length > 0 ? onlineDevices : devices;
-    // Prefer named devices first so the horizontal shelf looks super crisp
+    // Prioritize actively transferring clients, then 24h traffic, then named hosts
     return [...pool]
       .sort((a, b) => {
+        const aRate = (a.rx_bps || 0) + (a.tx_bps || 0);
+        const bRate = (b.rx_bps || 0) + (b.tx_bps || 0);
+        const aActive = aRate >= 128 ? 1 : 0;
+        const bActive = bRate >= 128 ? 1 : 0;
+        if (aActive !== bActive) return bActive - aActive;
+        const aTraffic = (a.total_rx_bytes || 0) + (a.total_tx_bytes || 0);
+        const bTraffic = (b.total_rx_bytes || 0) + (b.total_tx_bytes || 0);
+        if (aTraffic !== bTraffic) return bTraffic - aTraffic;
         const aNamed = a.hostname ? 1 : 0;
         const bNamed = b.hostname ? 1 : 0;
         if (aNamed !== bNamed) return bNamed - aNamed;
@@ -744,7 +753,10 @@ export function OverviewView({
             <div className="u5-active-strip">
               {activeClientTiles.map((dev) => {
                 const displayName = middleEllipsis(friendlyHostname(dev.hostname), 15);
-                const subLabel = dev.ipv4s[0]
+                const rxBps = dev.rx_bps || 0;
+                const txBps = dev.tx_bps || 0;
+                const isTransferring = dev.status === "online" && rxBps + txBps >= 128;
+                const idleLabel = dev.ipv4s[0]
                   ? `${dev.iface_label} · ${dev.ipv4s[0].replace(/^192\.168\./, ".")}`
                   : dev.iface_label;
                 return (
@@ -765,9 +777,23 @@ export function OverviewView({
                     <span className="max-w-full truncate text-[length:var(--u5-fs-sm)] text-[var(--u5-ink)]">
                       {displayName}
                     </span>
-                    <span className="u5-mono max-w-full truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
-                      {subLabel}
-                    </span>
+                    {isTransferring ? (
+                      <span className="u5-mono max-w-full truncate whitespace-nowrap text-[length:var(--u5-fs-xs)]">
+                        {rxBps >= txBps ? (
+                          <span className="text-[var(--rate-down)]">
+                            ↓ {formatClientRateCompact(rxBps)}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--rate-up)]">
+                            ↑ {formatClientRateCompact(txBps)}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="u5-mono max-w-full truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">
+                        {idleLabel}
+                      </span>
+                    )}
                   </button>
                 );
               })}

@@ -66,6 +66,7 @@ async fn main() {
     let stats = state.flush_to_db().await;
     info!(
         rollups_flushed = stats.rollups_flushed,
+        client_rollups_flushed = stats.client_rollups_flushed,
         devices_synced = stats.devices_synced,
         "final SQLite flush complete; exiting"
     );

@@ -152,3 +152,73 @@ export function middleEllipsis(text: string, maxLen: number): string {
   const tail = Math.max(2, maxLen - 1 - head);
   return `${text.slice(0, head).trimEnd()}…${text.slice(-tail).trimStart()}`;
 }
+
+/**
+ * Formats a client bandwidth rate (input in bytes/sec) into compact bits/sec
+ * matching HomeLab OS (`0`, `<1K`, `320K`, `12.4M`, `145M`, `1.2G`).
+ */
+export function formatClientRateCompact(bytesPerSec: number | undefined | null): string {
+  if (typeof bytesPerSec !== "number" || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return "0";
+  }
+  const bitsPerSec = bytesPerSec * 8;
+  if (bitsPerSec >= 1_000_000_000) return `${(bitsPerSec / 1_000_000_000).toFixed(1)}G`;
+  if (bitsPerSec >= 100_000_000) return `${Math.round(bitsPerSec / 1_000_000)}M`;
+  if (bitsPerSec >= 1_000_000) return `${(bitsPerSec / 1_000_000).toFixed(1)}M`;
+  if (bitsPerSec >= 1_000) return `${Math.round(bitsPerSec / 1_000)}K`;
+  return "<1K";
+}
+
+/** Formats a client bandwidth rate (input in bytes/sec) into readable bps/Kbps/Mbps/Gbps. */
+export function formatClientRate(bytesPerSec: number | undefined | null): string {
+  if (typeof bytesPerSec !== "number" || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return "0 bps";
+  }
+  return formatBps(bytesPerSec * 8);
+}
+
+/**
+ * Formats cumulative traffic bytes into clean B / KB / MB / GB / TB
+ * matching HomeLab OS client traffic column formatting.
+ */
+export function formatTrafficBytes(bytes: number | undefined | null): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1000 && idx < units.length - 1) {
+    value /= 1000;
+    idx += 1;
+  }
+  if (idx === 0) return `${Math.round(value)} B`;
+  if (value >= 100) return `${value.toFixed(0)} ${units[idx]}`;
+  if (value >= 10) return `${value.toFixed(1)} ${units[idx]}`;
+  return `${value.toFixed(2)} ${units[idx]}`;
+}
+
+export function formatRelativeTime(tsMs?: number | null): string {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs) || tsMs <= 0) return "—";
+  const diffSecs = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSecs < 10) return "Just now";
+  if (diffSecs < 60) return `${diffSecs}s ago`;
+  const mins = Math.floor(diffSecs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ${mins % 60}m ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ${hours % 24}h ago`;
+}
+
+export function formatTimestampExact(tsMs?: number | null): string {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs) || tsMs <= 0) return "—";
+  const d = new Date(tsMs);
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, type NavSection } from "./components/AppShell";
-import { DeviceDrawer } from "./components/DeviceDrawer";
-import { DevicesView } from "./components/DevicesView";
+import { ClientDetailView } from "./components/ClientDetailView";
+import { ClientsView } from "./components/ClientsView";
 import { GatewaysView } from "./components/GatewaysView";
 import { InterfacesView } from "./components/InterfacesView";
 import { N150Defs } from "./components/N150Defs";
@@ -109,9 +109,9 @@ export function App() {
     [interfaces, navigate],
   );
 
-  const handleOpenDevices = useCallback(
+  const handleOpenClients = useCallback(
     (zone?: string) => {
-      navigate({ section: "devices", zone: zone && zone !== "All" ? zone : undefined });
+      navigate({ section: "clients", zone: zone && zone !== "All" ? zone : undefined });
     },
     [navigate],
   );
@@ -120,7 +120,7 @@ export function App() {
     (zone: string) => {
       navigate(
         {
-          section: "devices",
+          section: "clients",
           zone: zone !== "All" ? zone : undefined,
           mac: route.mac,
         },
@@ -130,27 +130,23 @@ export function App() {
     [navigate, route.mac],
   );
 
-  const handleSelectDevice = useCallback(
+  const handleSelectClient = useCallback(
     (dev: DeviceInfo) => {
       navigate({
-        section: route.section === "devices" ? "devices" : "overview",
-        zone: route.section === "devices" ? route.zone : undefined,
+        section: "clients",
+        zone: route.section === "clients" ? route.zone : undefined,
         mac: dev.mac,
       });
     },
     [navigate, route.section, route.zone],
   );
 
-  const handleCloseDevice = useCallback(() => {
-    navigate(
-      {
-        section: route.section,
-        iface: route.iface,
-        zone: route.zone,
-      },
-      { replace: true },
-    );
-  }, [navigate, route.section, route.iface, route.zone]);
+  const handleCloseClient = useCallback(() => {
+    navigate({
+      section: "clients",
+      zone: route.zone,
+    });
+  }, [navigate, route.zone]);
 
   return (
     <>
@@ -184,8 +180,8 @@ export function App() {
             onSelectIface={setOverviewIface}
             onOpenInterface={handleOpenInterface}
             onOpenGateways={() => handleSelectSection("gateways")}
-            onOpenDevices={handleOpenDevices}
-            onSelectDevice={handleSelectDevice}
+            onOpenDevices={handleOpenClients}
+            onSelectDevice={handleSelectClient}
           />
         )}
 
@@ -209,21 +205,23 @@ export function App() {
           />
         )}
 
-        {route.section === "devices" && (
-          <DevicesView
-            devices={telemetry.devices}
-            selectedMac={selectedDeviceMac}
-            zoneFilter={route.zone ?? "All"}
-            onChangeZoneFilter={handleChangeZone}
-            onSelectDevice={handleSelectDevice}
-          />
-        )}
+        {route.section === "clients" &&
+          (activeDevice ? (
+            <ClientDetailView
+              device={activeDevice}
+              paused={telemetry.paused}
+              onBack={handleCloseClient}
+            />
+          ) : (
+            <ClientsView
+              devices={telemetry.devices}
+              selectedMac={selectedDeviceMac}
+              zoneFilter={route.zone ?? "All"}
+              onChangeZoneFilter={handleChangeZone}
+              onSelectDevice={handleSelectClient}
+            />
+          ))}
       </AppShell>
-
-      <DeviceDrawer
-        device={activeDevice}
-        onClose={handleCloseDevice}
-      />
     </>
   );
 }

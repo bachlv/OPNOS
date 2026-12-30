@@ -21,6 +21,7 @@ pub struct AgentConfig {
     pub wan_probes: Vec<ProbeTarget>,
     pub tick_interval_ms: u64,
     pub devices_interval_ms: u64,
+    pub pf_poll_interval_secs: u64,
     pub probe_interval_ms: u64,
     pub mock_mode: bool,
     pub dpinger_dir: String,
@@ -57,6 +58,12 @@ impl AgentConfig {
             .filter(|&v| v >= 1000)
             .unwrap_or(10_000);
 
+        let pf_poll_interval_secs = env::var("PF_POLL_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(2);
+
         let probe_interval_ms = env::var("PROBE_INTERVAL_MS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -82,6 +89,7 @@ impl AgentConfig {
             wan_probes,
             tick_interval_ms,
             devices_interval_ms,
+            pf_poll_interval_secs,
             probe_interval_ms,
             mock_mode: mock_flag || env_mock || cfg!(not(target_os = "freebsd")),
             dpinger_dir,

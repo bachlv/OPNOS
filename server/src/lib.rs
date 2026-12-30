@@ -5,14 +5,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use opnsense_shared::{
-    AgentEnvelope, DevicesResponse, HealthResponse, HistoryResponse, StatusResponse,
+    AgentEnvelope, ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse,
+    StatusResponse,
 };
 use serde::Deserialize;
 use tower_http::cors::CorsLayer;
@@ -60,6 +61,7 @@ pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
         .route("/api/status", get(status_handler))
         .route("/api/history", get(history_handler))
         .route("/api/devices", get(devices_handler))
+        .route("/api/devices/:mac/history", get(device_history_handler))
         .with_state(state)
         .layer(CorsLayer::permissive());
 
@@ -119,6 +121,9 @@ async fn handle_agent_socket(state: Arc<AppState>, socket: WebSocket) {
                 }
                 Ok(AgentEnvelope::Devices(devices)) => {
                     state.handle_devices(devices).await;
+                }
+                Ok(AgentEnvelope::ClientTraffic(traffic)) => {
+                    state.handle_client_traffic(traffic).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "failed to parse AgentEnvelope");
@@ -239,9 +244,18 @@ async fn history_handler(
 }
 
 async fn devices_handler(State(state): State<Arc<AppState>>) -> Json<DevicesResponse> {
-    let st = state.inner.read().await;
+    let (ts_unix_ms, devices) = state.enriched_devices().await;
     Json(DevicesResponse {
-        ts_unix_ms: st.devices_ts_unix_ms,
-        devices: st.devices.clone(),
+        ts_unix_ms,
+        devices,
     })
+}
+
+async fn device_history_handler(
+    State(state): State<Arc<AppState>>,
+    Path(mac): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Json<ClientHistoryResponse> {
+    let requested = query.range.as_deref().unwrap_or("1h");
+    Json(state.query_client_history(&mac, requested).await)
 }

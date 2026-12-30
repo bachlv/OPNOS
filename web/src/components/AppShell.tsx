@@ -13,7 +13,7 @@ import { formatMemGbPair } from "../format";
 import type { HelloPayload, SystemSnapshot } from "../types";
 import { BrandMark, HalfMoonIcon, StatusDot } from "./ui/Primitives";
 
-export type NavSection = "overview" | "interfaces" | "gateways" | "devices";
+export type NavSection = "overview" | "interfaces" | "gateways" | "clients";
 
 interface NavItem {
   id: NavSection;
@@ -25,7 +25,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Overview", icon: Home },
   { id: "interfaces", label: "Interfaces", icon: Network },
   { id: "gateways", label: "Gateways", icon: Globe },
-  { id: "devices", label: "Devices", icon: Laptop },
+  { id: "clients", label: "Clients", icon: Laptop },
 ];
 
 interface AppShellProps {

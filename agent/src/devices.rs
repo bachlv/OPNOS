@@ -246,6 +246,15 @@ pub fn merge_devices(
                 } else {
                     DeviceStatus::Stale
                 },
+                rx_bps: 0.0,
+                tx_bps: 0.0,
+                total_rx_bytes: 0,
+                total_tx_bytes: 0,
+                active_flows: 0,
+                history_rx: Vec::new(),
+                history_tx: Vec::new(),
+                first_seen_unix_ms: None,
+                last_seen_unix_ms: None,
             }
         })
         .collect();

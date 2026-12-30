@@ -6,22 +6,28 @@ pub mod freebsd;
 pub mod math;
 pub mod mock;
 pub mod probes;
+pub mod traffic;
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
-use opnsense_shared::{AgentEnvelope, DevicesPayload, GatewayStatus, TickPayload};
+use opnsense_shared::{
+    AgentEnvelope, ClientTrafficPayload, DeviceInfo, DevicesPayload, GatewayStatus, TickPayload,
+};
 use tokio::sync::{watch, RwLock};
 use tokio::time::{interval, sleep};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
+#[cfg(target_os = "freebsd")]
+use tracing::debug;
 use tracing::{info, warn};
 
 use crate::config::AgentConfig;
 use crate::mock::MockCollector;
+use crate::traffic::PfTrafficTracker;
 
 #[cfg(target_os = "freebsd")]
 use crate::freebsd::FreeBsdCollector;
@@ -39,6 +45,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         ifaces = config.interfaces.len(),
         tick_ms = config.tick_interval_ms,
         devices_ms = config.devices_interval_ms,
+        pf_poll_secs = config.pf_poll_interval_secs,
         "starting opnsense-agent"
     );
 
@@ -152,18 +159,20 @@ async fn connect_and_stream(
     send_envelope(&mut ws_tx, &AgentEnvelope::Hello(hello)).await?;
 
     // 2. Send an immediate initial devices snapshot
-    let initial_devices = collect_devices_for_backend(backend, config, oui_map).await;
+    let mut latest_devices: Vec<DeviceInfo> =
+        collect_devices_for_backend(backend, config, oui_map).await;
     send_envelope(
         &mut ws_tx,
         &AgentEnvelope::Devices(DevicesPayload {
             ts_unix_ms: now_unix_ms(),
-            devices: initial_devices,
+            devices: latest_devices.clone(),
         }),
     )
     .await?;
 
     // 2b. In mock mode, pre-seed the last ~2 minutes of synthetic ticks (inside the 2m
-    // window) so the live throughput histogram and sparklines render immediately on startup.
+    // window) and ~30 recent per-client traffic samples + 24h cumulative totals so
+    // histograms, sparklines, and the Clients page render immediately on startup.
     #[allow(irrefutable_let_patterns)]
     if let CollectorBackend::Mock(mock) = backend {
         if mock.take_seed_needed() {
@@ -179,8 +188,29 @@ async fn connect_and_stream(
                 });
                 send_envelope(&mut ws_tx, &envelope).await?;
             }
+
+            let pf_step_secs = config.pf_poll_interval_secs.max(1);
+            let pf_step_ms = (pf_step_secs as i64) * 1_000;
+            let client_seed_count: i64 = 30;
+            let seed_totals = mock.mock_client_seed_totals();
+            for i in (1..=client_seed_count).rev() {
+                let samples = mock.collect_client_traffic(pf_step_secs as f64);
+                let payload = ClientTrafficPayload {
+                    ts_unix_ms: now_ms - i * pf_step_ms,
+                    seed_totals: if i == client_seed_count {
+                        seed_totals.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    clients: samples,
+                };
+                send_envelope(&mut ws_tx, &AgentEnvelope::ClientTraffic(payload)).await?;
+            }
         }
     }
+
+    let mut pf_tracker = PfTrafficTracker::new();
+    let mut last_pf_poll = Instant::now();
 
     let mut tick_timer = interval(Duration::from_millis(config.tick_interval_ms));
     tick_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -189,6 +219,13 @@ async fn connect_and_stream(
     devices_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Consume the immediate first tick so devices fire after one full interval
     devices_timer.tick().await;
+
+    let mut pf_timer = interval(Duration::from_secs(config.pf_poll_interval_secs.max(1)));
+    pf_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Let FreeBSD baseline immediately on connect; in mock mode consume first tick since we just seeded
+    if matches!(backend, CollectorBackend::Mock(_)) {
+        pf_timer.tick().await;
+    }
 
     loop {
         tokio::select! {
@@ -238,11 +275,57 @@ async fn connect_and_stream(
             }
             _ = devices_timer.tick() => {
                 let devices = collect_devices_for_backend(backend, config, oui_map).await;
+                latest_devices = devices.clone();
                 let envelope = AgentEnvelope::Devices(DevicesPayload {
                     ts_unix_ms: now_unix_ms(),
                     devices,
                 });
                 send_envelope(&mut ws_tx, &envelope).await?;
+            }
+            _ = pf_timer.tick() => {
+                let now = Instant::now();
+                let dt_secs = now.duration_since(last_pf_poll).as_secs_f64();
+                last_pf_poll = now;
+
+                let samples = match backend {
+                    #[cfg(target_os = "freebsd")]
+                    CollectorBackend::FreeBsd(_) => {
+                        match tokio::time::timeout(
+                            Duration::from_secs(config.pf_poll_interval_secs.max(2)),
+                            traffic::collect_pf_states(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(states)) => Some(pf_tracker.process_snapshot(
+                                &states,
+                                &latest_devices,
+                                dt_secs,
+                                config.pf_poll_interval_secs,
+                            )),
+                            Ok(Err(err)) => {
+                                debug!(error = %err, "pfctl state poll failed");
+                                None
+                            }
+                            Err(_) => {
+                                warn!("pfctl -ss -vv timed out");
+                                None
+                            }
+                        }
+                    }
+                    CollectorBackend::Mock(c) => {
+                        let _ = (&mut pf_tracker, &latest_devices);
+                        Some(c.collect_client_traffic(dt_secs.max(config.pf_poll_interval_secs as f64)))
+                    }
+                };
+
+                if let Some(clients) = samples {
+                    let envelope = AgentEnvelope::ClientTraffic(ClientTrafficPayload {
+                        ts_unix_ms: now_unix_ms(),
+                        seed_totals: Vec::new(),
+                        clients,
+                    });
+                    send_envelope(&mut ws_tx, &envelope).await?;
+                }
             }
         }
     }
