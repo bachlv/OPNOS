@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 ZERO_SHA = "0" * 40
-LOCKFILES = {"Cargo.lock", "web/package-lock.json", "package-lock.json"}
+LOCKFILES = {"Cargo.lock", "web/pnpm-lock.yaml", "pnpm-lock.yaml", "web/package-lock.json", "package-lock.json"}
 
 # Allowed IPv4 networks and well-known public DNS probes
 ALLOWED_IPV4_NETS = [

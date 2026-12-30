@@ -7,7 +7,7 @@ cd "${ROOT_DIR}"
 export PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}"
 
 echo "==> Building React UI (web/dist)..."
-(cd web && npm ci && npm run build)
+(cd web && pnpm install --frozen-lockfile && pnpm build)
 
 echo "==> Cross-compiling opnsense-server for x86_64-unknown-linux-musl..."
 cargo zigbuild --release --target x86_64-unknown-linux-musl -p opnsense-server

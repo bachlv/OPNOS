@@ -66,7 +66,7 @@ make dev-server
 make dev-agent
 
 # Terminal 3: Start the Vite dev server (proxies /api and /ws to 127.0.0.1:8090)
-cd web && npm install && npm run dev
+cd web && pnpm install && pnpm dev
 ```
 
 Open `http://localhost:5173`.
@@ -77,7 +77,7 @@ Cross-compile both static release binaries + production UI from macOS (or Linux)
 
 ```sh
 rustup target add x86_64-unknown-linux-musl x86_64-unknown-freebsd
-brew install zig
+brew install zig pnpm
 cargo install cargo-zigbuild
 
 ./scripts/build-release.sh
@@ -123,7 +123,7 @@ Release artifacts are written to:
 cargo test --workspace
 
 # Type-check and build the React UI
-cd web && npm run build
+cd web && pnpm build
 
 # Audit tracked files for secrets or non-documentation IPs
 ./scripts/check-public-safe.sh --tracked
