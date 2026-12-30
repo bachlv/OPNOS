@@ -54,7 +54,7 @@ interface OverviewViewProps {
   onSelectIface: (iface: string) => void;
   onOpenInterface: (iface: string) => void;
   onOpenGateways: () => void;
-  onOpenDevices: () => void;
+  onOpenDevices: (zone?: string) => void;
   onSelectDevice: (device: DeviceInfo) => void;
 }
 
@@ -347,7 +347,7 @@ export function OverviewView({
             </button>
             <button
               type="button"
-              onClick={onOpenDevices}
+              onClick={() => onOpenDevices()}
               className="transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
             >
               <span className="font-semibold text-[var(--u5-ink)]">
@@ -729,7 +729,7 @@ export function OverviewView({
             </span>
             <button
               type="button"
-              onClick={onOpenDevices}
+              onClick={() => onOpenDevices()}
               className="text-[length:var(--u5-fs-xs)] font-medium text-[var(--u5-blue)] hover:underline cursor-pointer"
             >
               All {devices.length} clients ›
@@ -880,7 +880,7 @@ export function OverviewView({
                 </span>
                 <button
                   type="button"
-                  onClick={onOpenDevices}
+                  onClick={() => onOpenDevices()}
                   className="text-[length:var(--u5-fs-sm)] text-[var(--u5-blue)] hover:underline cursor-pointer"
                 >
                   View clients
@@ -901,7 +901,7 @@ export function OverviewView({
                     <button
                       key={zone}
                       type="button"
-                      onClick={onOpenDevices}
+                      onClick={() => onOpenDevices(zone)}
                       className="min-w-0 text-left transition-opacity hover:opacity-80 cursor-pointer"
                     >
                       <div className="truncate text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-3)]">

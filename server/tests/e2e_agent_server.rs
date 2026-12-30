@@ -227,3 +227,62 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
 }
+
+#[tokio::test]
+async fn spa_fallback_serves_index_html_and_assets() {
+    let base = std::env::temp_dir().join(format!("opnsense_spa_{}", std::process::id()));
+    let web_dir = base.join("web");
+    let assets_dir = web_dir.join("assets");
+    let db_path = base.join("spa.db");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&assets_dir).unwrap();
+
+    let index_body = "<!doctype html><html><script src=\"/assets/app.js\"></script></html>";
+    let asset_body = "console.log('opnsense-os');";
+    std::fs::write(web_dir.join("index.html"), index_body).unwrap();
+    std::fs::write(assets_dir.join("app.js"), asset_body).unwrap();
+
+    let server_cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".to_string(),
+        db_path: db_path.to_str().unwrap().to_string(),
+        agent_token: String::new(),
+        web_dir: web_dir.to_str().unwrap().to_string(),
+        db_flush_interval_secs: 300,
+    };
+    let state = create_state(&server_cfg).unwrap();
+    let app = build_router(state, &server_cfg.web_dir);
+
+    for path in [
+        "/",
+        "/devices",
+        "/devices?zone=IoT&mac=aa:bb:cc:dd:ee:ff",
+        "/interfaces",
+        "/interfaces?iface=WAN",
+        "/gateways",
+        "/unknown/path",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {path}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.as_ref(), index_body.as_bytes(), "expected index.html for {path}");
+    }
+
+    let asset_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(asset_resp.status(), StatusCode::OK);
+    let asset_bytes = asset_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(asset_bytes.as_ref(), asset_body.as_bytes());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

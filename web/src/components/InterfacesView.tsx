@@ -34,7 +34,11 @@ export function InterfacesView({
   historyLoading,
 }: InterfacesViewProps) {
   const activeIface = useMemo(() => {
-    if (interfaces.some((i) => i.iface === selectedIface)) return selectedIface;
+    const q = selectedIface.toLowerCase();
+    const match = interfaces.find(
+      (i) => i.iface.toLowerCase() === q || i.label.toLowerCase() === q,
+    );
+    if (match) return match.iface;
     return interfaces[0]?.iface ?? "pppoe0";
   }, [interfaces, selectedIface]);
 

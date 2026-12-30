@@ -12,17 +12,24 @@ type StatusFilter = "all" | "online" | "stale";
 interface DevicesViewProps {
   devices: DeviceInfo[];
   selectedMac: string | null;
+  zoneFilter?: string;
+  onChangeZoneFilter?: (zone: string) => void;
   onSelectDevice: (device: DeviceInfo) => void;
 }
 
 export function DevicesView({
   devices,
   selectedMac,
+  zoneFilter,
+  onChangeZoneFilter,
   onSelectDevice,
 }: DevicesViewProps) {
   const [query, setQuery] = useState("");
-  const [vlanFilter, setVlanFilter] = useState("All");
+  const [localVlanFilter, setLocalVlanFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  const vlanFilter = zoneFilter ?? localVlanFilter;
+  const setVlanFilter = onChangeZoneFilter ?? setLocalVlanFilter;
 
   const vlanPills = useMemo(() => {
     const present = new Set<string>();
@@ -59,7 +66,12 @@ export function DevicesView({
     const q = query.trim().toLowerCase();
     return devices
       .filter((d) => {
-        if (vlanFilter !== "All" && d.iface_label !== vlanFilter) return false;
+        if (
+          vlanFilter !== "All" &&
+          d.iface_label.toLowerCase() !== vlanFilter.toLowerCase()
+        ) {
+          return false;
+        }
         if (statusFilter !== "all" && d.status !== statusFilter) return false;
         if (!q) return true;
         return (
@@ -132,7 +144,7 @@ export function DevicesView({
       {/* Flat VLAN / Zone Filter Pills */}
       <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter by zone or VLAN">
         {vlanPills.map((label) => {
-          const active = vlanFilter === label;
+          const active = vlanFilter.toLowerCase() === label.toLowerCase();
           const count = countsByVlan[label] ?? 0;
           return (
             <button
