@@ -154,6 +154,7 @@ export interface ActiveConnection {
   tx_bps: number;
   total_bytes: number;
   age_secs: number;
+  last_active_unix_ms?: number;
 }
 
 export type DnsResult = "forwarded" | "cached" | "local" | "blocked" | string;

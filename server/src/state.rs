@@ -1641,6 +1641,7 @@ mod tests {
                     tx_bps: 200.0,
                     total_bytes: 50_000,
                     age_secs: 10,
+                    last_active_unix_ms: 1_700_000_010_000,
                 },
                 ActiveConnection {
                     id: "2:a".into(),
@@ -1658,6 +1659,7 @@ mod tests {
                     tx_bps: 5_000.0,
                     total_bytes: 900_000,
                     age_secs: 20,
+                    last_active_unix_ms: 1_700_000_020_000,
                 },
             ])
             .await;

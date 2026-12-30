@@ -450,10 +450,11 @@ impl MockCollector {
             base_tx: f64,
             seed_bytes: u64,
             base_age: u64,
+            idle_offset_secs: i64,
         }
 
         const SPECS: &[MockFlowSpec] = &[
-            // studio-mac
+            // studio-mac — varied bandwidth vs total vs recency so all 3 sort modes visibly reorder
             MockFlowSpec {
                 id: "mock0101:aa01",
                 client_mac: "00:00:5e:00:53:01",
@@ -465,10 +466,11 @@ impl MockCollector {
                 egress: "ProtonSG",
                 action: "vpn",
                 state: "ESTABLISHED",
-                base_rx: 920_000.0,
-                base_tx: 185_000.0,
+                base_rx: 2_450_000.0,
+                base_tx: 485_000.0,
                 seed_bytes: 18_400_000,
                 base_age: 1420,
+                idle_offset_secs: 6,
             },
             MockFlowSpec {
                 id: "mock0102:aa01",
@@ -483,8 +485,9 @@ impl MockCollector {
                 state: "ESTABLISHED",
                 base_rx: 640_000.0,
                 base_tx: 48_000.0,
-                seed_bytes: 9_600_000,
+                seed_bytes: 49_600_000,
                 base_age: 315,
+                idle_offset_secs: 18,
             },
             MockFlowSpec {
                 id: "mock0103:aa01",
@@ -497,10 +500,11 @@ impl MockCollector {
                 egress: "Local (NAS)",
                 action: "local",
                 state: "ESTABLISHED",
-                base_rx: 1_850_000.0,
-                base_tx: 420_000.0,
-                seed_bytes: 142_000_000,
+                base_rx: 420_000.0,
+                base_tx: 95_000.0,
+                seed_bytes: 412_000_000,
                 base_age: 4820,
+                idle_offset_secs: 52,
             },
             MockFlowSpec {
                 id: "mock0104:aa01",
@@ -517,6 +521,7 @@ impl MockCollector {
                 base_tx: 14_000.0,
                 seed_bytes: 4_850_000,
                 base_age: 2640,
+                idle_offset_secs: 95,
             },
             MockFlowSpec {
                 id: "mock0105:aa01",
@@ -532,7 +537,8 @@ impl MockCollector {
                 base_rx: 28_000.0,
                 base_tx: 6_500.0,
                 seed_bytes: 820_000,
-                base_age: 92,
+                base_age: 14,
+                idle_offset_secs: 0,
             },
             MockFlowSpec {
                 id: "mock0106:aa01",
@@ -549,6 +555,7 @@ impl MockCollector {
                 base_tx: 3_200.0,
                 seed_bytes: 340_000,
                 base_age: 980,
+                idle_offset_secs: 210,
             },
             // macbook-pro
             MockFlowSpec {
@@ -566,6 +573,7 @@ impl MockCollector {
                 base_tx: 210_000.0,
                 seed_bytes: 12_900_000,
                 base_age: 640,
+                idle_offset_secs: 11,
             },
             MockFlowSpec {
                 id: "mock0202:aa02",
@@ -582,6 +590,7 @@ impl MockCollector {
                 base_tx: 64_000.0,
                 seed_bytes: 3_200_000,
                 base_age: 210,
+                idle_offset_secs: 1,
             },
             MockFlowSpec {
                 id: "mock0203:aa02",
@@ -596,8 +605,9 @@ impl MockCollector {
                 state: "ESTABLISHED",
                 base_rx: 18_500.0,
                 base_tx: 4_200.0,
-                seed_bytes: 1_120_000,
+                seed_bytes: 28_400_000,
                 base_age: 3600,
+                idle_offset_secs: 64,
             },
             MockFlowSpec {
                 id: "mock0204:aa02",
@@ -614,6 +624,7 @@ impl MockCollector {
                 base_tx: 5_100.0,
                 seed_bytes: 480_000,
                 base_age: 45,
+                idle_offset_secs: 0,
             },
             // workstation
             MockFlowSpec {
@@ -631,6 +642,7 @@ impl MockCollector {
                 base_tx: 1_200_000.0,
                 seed_bytes: 284_000_000,
                 base_age: 5400,
+                idle_offset_secs: 4,
             },
             MockFlowSpec {
                 id: "mock0502:aa05",
@@ -647,6 +659,7 @@ impl MockCollector {
                 base_tx: 95_000.0,
                 seed_bytes: 64_500_000,
                 base_age: 410,
+                idle_offset_secs: 0,
             },
             MockFlowSpec {
                 id: "mock0503:aa05",
@@ -663,6 +676,7 @@ impl MockCollector {
                 base_tx: 48_000.0,
                 seed_bytes: 6_800_000,
                 base_age: 880,
+                idle_offset_secs: 135,
             },
             // apple-tv
             MockFlowSpec {
@@ -680,6 +694,7 @@ impl MockCollector {
                 base_tx: 64_000.0,
                 seed_bytes: 420_000_000,
                 base_age: 1920,
+                idle_offset_secs: 2,
             },
             MockFlowSpec {
                 id: "mock0402:aa04",
@@ -696,6 +711,7 @@ impl MockCollector {
                 base_tx: 22_000.0,
                 seed_bytes: 38_000_000,
                 base_age: 740,
+                idle_offset_secs: 28,
             },
             // backup-nas
             MockFlowSpec {
@@ -713,6 +729,7 @@ impl MockCollector {
                 base_tx: 6_200_000.0,
                 seed_bytes: 980_000_000,
                 base_age: 7200,
+                idle_offset_secs: 0,
             },
             // smart-hub
             MockFlowSpec {
@@ -730,9 +747,11 @@ impl MockCollector {
                 base_tx: 1_400.0,
                 seed_bytes: 215_000,
                 base_age: 14_400,
+                idle_offset_secs: 15,
             },
         ];
 
+        let now_ms = now_unix_ms();
         let mut flows: Vec<ActiveConnection> = SPECS
             .iter()
             .enumerate()
@@ -751,6 +770,7 @@ impl MockCollector {
                     *entry = entry.saturating_add(delta_bytes);
                     *entry
                 };
+                let last_active_unix_ms = now_ms.saturating_sub(s.idle_offset_secs.saturating_mul(1000));
 
                 ActiveConnection {
                     id: s.id.to_string(),
@@ -768,6 +788,7 @@ impl MockCollector {
                     tx_bps,
                     total_bytes,
                     age_secs: s.base_age + self.traffic_tick * 2,
+                    last_active_unix_ms,
                 }
             })
             .collect();
@@ -872,6 +893,42 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_flows_populate_varied_last_active_and_reorder_across_sort_modes() {
+        let mut mock = MockCollector::new();
+        let flows = mock.collect_client_flows(2.0);
+        let studio: Vec<&ActiveConnection> = flows
+            .iter()
+            .filter(|f| f.client_mac == "00:00:5e:00:53:01")
+            .collect();
+        assert!(studio.len() >= 5);
+        assert!(studio.iter().all(|f| f.last_active_unix_ms > 0));
+
+        let top_bw = studio
+            .iter()
+            .max_by(|a, b| a.rate_bps.total_cmp(&b.rate_bps))
+            .unwrap();
+        let top_total = studio.iter().max_by_key(|f| f.total_bytes).unwrap();
+        let top_recent = studio.iter().max_by_key(|f| f.last_active_unix_ms).unwrap();
+
+        // Sorting by Bandwidth, Total, and Recent must produce distinct leaders!
+        assert_ne!(top_bw.id, top_total.id);
+        assert_ne!(top_bw.id, top_recent.id);
+        assert_ne!(top_total.id, top_recent.id);
+    }
 }

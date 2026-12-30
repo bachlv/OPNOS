@@ -249,6 +249,8 @@ pub struct ActiveConnection {
     pub tx_bps: f64,
     pub total_bytes: u64,
     pub age_secs: u64,
+    #[serde(default)]
+    pub last_active_unix_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -513,14 +515,26 @@ mod tests {
             tx_bps: 25_000.0,
             total_bytes: 3_200_000,
             age_secs: 420,
+            last_active_unix_ms: 1_700_000_123_000,
         };
         let flow_env = AgentEnvelope::ClientFlows {
             flows: vec![flow.clone()],
         };
         let flow_json = serde_json::to_string(&flow_env).unwrap();
         assert!(flow_json.contains("\"type\":\"client_flows\""));
+        assert!(flow_json.contains("\"last_active_unix_ms\":1700000123000"));
         let decoded_flow: AgentEnvelope = serde_json::from_str(&flow_json).unwrap();
         assert_eq!(flow_env, decoded_flow);
+
+        // Backward compat: missing last_active_unix_ms defaults to 0
+        let legacy_flow_json = flow_json.replace(",\"last_active_unix_ms\":1700000123000", "");
+        let decoded_legacy: AgentEnvelope = serde_json::from_str(&legacy_flow_json).unwrap();
+        match decoded_legacy {
+            AgentEnvelope::ClientFlows { flows } => {
+                assert_eq!(flows[0].last_active_unix_ms, 0);
+            }
+            other => panic!("expected ClientFlows, got {other:?}"),
+        }
 
         let dns = DnsQueryEvent {
             seq: 42,

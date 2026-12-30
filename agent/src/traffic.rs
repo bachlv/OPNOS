@@ -1,12 +1,16 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use opnsense_shared::{ActiveConnection, ClientTrafficSample, DeviceInfo};
 use tokio::process::Command;
 
 use crate::dns::DnsResolverCache;
 
-pub const MAX_FLOWS_PER_CLIENT: usize = 60;
+pub const MAX_FLOWS_PER_CLIENT: usize = 80;
+const TOP_BANDWIDTH_FLOWS: usize = 60;
+const TOP_RECENT_FLOWS: usize = 40;
+const TCP_ESTABLISHED_TIMEOUT_SECS: u64 = 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PfDirection {
@@ -29,6 +33,7 @@ pub struct PfStateEntry {
     pub state: String,
     pub route_to_iface: Option<String>,
     pub age_secs: u64,
+    pub expires_secs: Option<u64>,
     pub bytes_0: u64,
     pub bytes_1: u64,
     pub id: String,
@@ -49,6 +54,7 @@ struct PartialState {
     state: Option<String>,
     route_to_iface: Option<String>,
     age_secs: Option<u64>,
+    expires_secs: Option<u64>,
     bytes: Option<(u64, u64)>,
     id: Option<String>,
     creatorid: Option<String>,
@@ -70,6 +76,7 @@ impl PartialState {
             state: self.state.unwrap_or_else(|| "ACTIVE".to_string()),
             route_to_iface: self.route_to_iface,
             age_secs: self.age_secs.unwrap_or(0),
+            expires_secs: self.expires_secs,
             bytes_0,
             bytes_1,
             id: self.id?,
@@ -290,6 +297,13 @@ fn parse_counters_line(line: &str, state: &mut PartialState) {
             i += 2;
             continue;
         }
+        if tok == "expires" && i + 2 < tokens.len() && tokens[i + 1] == "in" {
+            if let Some(secs) = parse_age_secs(tokens[i + 2]) {
+                state.expires_secs = Some(secs);
+            }
+            i += 3;
+            continue;
+        }
         if tok.trim_end_matches(',') == "bytes" && i > 0 {
             let pair = tokens[i - 1].trim_end_matches(',');
             if let Some((b0_str, b1_str)) = pair.split_once(':') {
@@ -418,11 +432,11 @@ pub fn build_ip_device_map(devices: &[DeviceInfo]) -> HashMap<IpAddr, (String, S
 }
 
 /// Tracks FreeBSD PF state byte counters across poll intervals to produce lossless,
-/// zero-double-count per-client traffic deltas and live rates.
+/// zero-double-count per-client traffic deltas, live rates, and per-flow last-activity timestamps.
 pub struct PfTrafficTracker {
     initialized: bool,
-    /// `(id, creatorid) -> (last_client_tx, last_client_rx)`
-    prev_states: HashMap<(String, String), (u64, u64)>,
+    /// `(id, creatorid) -> (last_client_tx, last_client_rx, last_active_unix_ms)`
+    prev_states: HashMap<(String, String), (u64, u64, i64)>,
 }
 
 impl Default for PfTrafficTracker {
@@ -470,8 +484,8 @@ impl PfTrafficTracker {
     }
 
     /// Processes a parsed `pfctl -ss -vv` snapshot and returns BOTH per-client aggregate
-    /// traffic samples AND per-client active connections (up to 60 per client, sorted by
-    /// `rate_bps desc, total_bytes desc`) with egress detection and domain resolution.
+    /// traffic samples AND per-client active connections (up to 80 per client, retaining the
+    /// union of top bandwidth and most-recently-active flows) with egress detection and domain resolution.
     pub fn process_snapshot_with_flows(
         &mut self,
         states: &[PfStateEntry],
@@ -481,6 +495,29 @@ impl PfTrafficTracker {
         dt_secs: f64,
         poll_interval_secs: u64,
     ) -> (Vec<ClientTrafficSample>, Vec<ActiveConnection>) {
+        self.process_snapshot_with_flows_at(
+            states,
+            devices,
+            interface_map,
+            dns_cache,
+            dt_secs,
+            poll_interval_secs,
+            current_unix_ms(),
+        )
+    }
+
+    /// Deterministic-timestamp variant of `process_snapshot_with_flows` (used by tests).
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_snapshot_with_flows_at(
+        &mut self,
+        states: &[PfStateEntry],
+        devices: &[DeviceInfo],
+        interface_map: &HashMap<String, String>,
+        dns_cache: Option<&DnsResolverCache>,
+        dt_secs: f64,
+        poll_interval_secs: u64,
+        now_ms: i64,
+    ) -> (Vec<ClientTrafficSample>, Vec<ActiveConnection>) {
         let ip_map = build_ip_device_map(devices);
         let ip_zone_map = build_ip_zone_map(devices);
         let outbound_egress = build_outbound_egress_map(states);
@@ -488,7 +525,7 @@ impl PfTrafficTracker {
         let is_first_poll = !self.initialized;
         self.initialized = true;
 
-        let mut new_states: HashMap<(String, String), (u64, u64)> =
+        let mut new_states: HashMap<(String, String), (u64, u64, i64)> =
             HashMap::with_capacity(states.len());
         // mac -> (delta_rx, delta_tx, active_flows)
         let mut per_mac: BTreeMap<String, (u64, u64, u32)> = BTreeMap::new();
@@ -513,20 +550,24 @@ impl PfTrafficTracker {
             };
 
             let key = (st.id.clone(), st.creatorid.clone());
-            let (delta_tx, delta_rx) = if is_first_poll {
-                (0, 0)
-            } else if let Some(&(prev_tx, prev_rx)) = self.prev_states.get(&key) {
-                (
-                    curr_tx.saturating_sub(prev_tx),
-                    curr_rx.saturating_sub(prev_rx),
-                )
+            let (delta_tx, delta_rx, last_active_unix_ms) = if is_first_poll {
+                (0, 0, estimate_baseline_last_active_ms(st, now_ms))
+            } else if let Some(&(prev_tx, prev_rx, prev_last_active)) = self.prev_states.get(&key) {
+                let d_tx = curr_tx.saturating_sub(prev_tx);
+                let d_rx = curr_rx.saturating_sub(prev_rx);
+                let last_active = if d_tx.saturating_add(d_rx) > 0 {
+                    now_ms
+                } else {
+                    prev_last_active
+                };
+                (d_tx, d_rx, last_active)
             } else if st.age_secs <= poll_interval_secs.saturating_add(2) {
-                (curr_tx, curr_rx)
+                (curr_tx, curr_rx, now_ms)
             } else {
-                (0, 0)
+                (0, 0, estimate_baseline_last_active_ms(st, now_ms))
             };
 
-            new_states.insert(key, (curr_tx, curr_rx));
+            new_states.insert(key, (curr_tx, curr_rx, last_active_unix_ms));
 
             let entry = per_mac.entry(mac.clone()).or_insert((0, 0, 0));
             entry.0 = entry.0.saturating_add(delta_rx);
@@ -584,6 +625,7 @@ impl PfTrafficTracker {
                     tx_bps: flow_tx_bps,
                     total_bytes,
                     age_secs: st.age_secs,
+                    last_active_unix_ms,
                 });
         }
 
@@ -607,28 +649,99 @@ impl PfTrafficTracker {
             .collect();
 
         let mut all_flows = Vec::new();
-        for mut flows in per_mac_flows.into_values() {
-            if flows.len() > MAX_FLOWS_PER_CLIENT {
-                let non_zero_count = flows
-                    .iter()
-                    .filter(|f| f.total_bytes > 0 || f.rate_bps > 0.0)
-                    .count();
-                if non_zero_count >= MAX_FLOWS_PER_CLIENT {
-                    flows.retain(|f| f.total_bytes > 0 || f.rate_bps > 0.0);
-                }
-            }
-            flows.sort_by(|a, b| {
-                b.rate_bps
-                    .total_cmp(&a.rate_bps)
-                    .then_with(|| b.total_bytes.cmp(&a.total_bytes))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            flows.truncate(MAX_FLOWS_PER_CLIENT);
-            all_flows.extend(flows);
+        for flows in per_mac_flows.into_values() {
+            all_flows.extend(cap_client_flows(flows));
         }
 
         (samples, all_flows)
     }
+}
+
+/// Estimates `last_active_unix_ms` when baselining a pre-existing PF state:
+/// - For ESTABLISHED TCP with `expires_secs <= 86400`: estimates idle seconds as
+///   `(86400 - expires_secs).min(age_secs)` since FreeBSD resets TCP established timeout
+///   to 24h on every packet.
+/// - Otherwise falls back to `now_ms - age_secs.min(3600) * 1000`.
+fn estimate_baseline_last_active_ms(st: &PfStateEntry, now_ms: i64) -> i64 {
+    let idle_secs = if st.proto == "tcp" && st.state == "ESTABLISHED" {
+        if let Some(exp) = st.expires_secs.filter(|&e| e <= TCP_ESTABLISHED_TIMEOUT_SECS) {
+            (TCP_ESTABLISHED_TIMEOUT_SECS - exp).min(st.age_secs)
+        } else {
+            st.age_secs.min(3600)
+        }
+    } else {
+        st.age_secs.min(3600)
+    };
+    now_ms.saturating_sub((idle_secs as i64).saturating_mul(1000))
+}
+
+/// Retains up to `MAX_FLOWS_PER_CLIENT` (80) flows per client by preserving BOTH top-bandwidth
+/// and most-recently-active connections (union of top 60 by rate/total and top 40 by
+/// `last_active_unix_ms`, guaranteeing at least the top 40 recent + top 40 bandwidth fit).
+fn cap_client_flows(mut flows: Vec<ActiveConnection>) -> Vec<ActiveConnection> {
+    if flows.len() <= MAX_FLOWS_PER_CLIENT {
+        flows.sort_by(cmp_flow_bandwidth);
+        return flows;
+    }
+
+    let mut by_bw: Vec<usize> = (0..flows.len()).collect();
+    by_bw.sort_by(|&a, &b| cmp_flow_bandwidth(&flows[a], &flows[b]));
+
+    let mut by_recent: Vec<usize> = (0..flows.len()).collect();
+    by_recent.sort_by(|&a, &b| cmp_flow_recent(&flows[a], &flows[b]));
+
+    let mut kept = HashSet::with_capacity(MAX_FLOWS_PER_CLIENT);
+    // 1. Guarantee top 40 by bandwidth and top 40 by recency always survive
+    for &idx in by_bw.iter().take(MAX_FLOWS_PER_CLIENT - TOP_RECENT_FLOWS) {
+        kept.insert(idx);
+    }
+    for &idx in by_recent.iter().take(TOP_RECENT_FLOWS) {
+        kept.insert(idx);
+    }
+    // 2. Fill remaining budget up to 80 from top 60 bandwidth (and then recency)
+    for &idx in by_bw.iter().take(TOP_BANDWIDTH_FLOWS) {
+        if kept.len() >= MAX_FLOWS_PER_CLIENT {
+            break;
+        }
+        kept.insert(idx);
+    }
+    for &idx in &by_recent {
+        if kept.len() >= MAX_FLOWS_PER_CLIENT {
+            break;
+        }
+        kept.insert(idx);
+    }
+
+    let mut out: Vec<ActiveConnection> = flows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, flow)| if kept.contains(&idx) { Some(flow) } else { None })
+        .collect();
+    out.sort_by(cmp_flow_bandwidth);
+    out
+}
+
+fn cmp_flow_bandwidth(a: &ActiveConnection, b: &ActiveConnection) -> std::cmp::Ordering {
+    b.rate_bps
+        .total_cmp(&a.rate_bps)
+        .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+        .then_with(|| b.last_active_unix_ms.cmp(&a.last_active_unix_ms))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn cmp_flow_recent(a: &ActiveConnection, b: &ActiveConnection) -> std::cmp::Ordering {
+    b.last_active_unix_ms
+        .cmp(&a.last_active_unix_ms)
+        .then_with(|| b.rate_bps.total_cmp(&a.rate_bps))
+        .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn build_ip_zone_map(devices: &[DeviceInfo]) -> HashMap<IpAddr, String> {
@@ -1174,5 +1287,122 @@ all tcp 192.168.20.10:22 <- 192.168.10.42:53000       ESTABLISHED:ESTABLISHED
         assert_eq!(flows[3].egress, "WAN");
         assert_eq!(flows[3].action, "direct");
         assert_eq!(flows[3].state, "TIME_WAIT");
+    }
+
+    #[test]
+    fn last_active_tracks_delta_updates_idle_preservation_baseline_and_cap_union() {
+        let client_lan = make_dev("00:00:5e:00:53:02", "192.168.10.42", None, "igc0", "LAN");
+        let devices = vec![client_lan];
+        let iface_map = HashMap::new();
+        let mut tracker = PfTrafficTracker::new();
+
+        let t0: i64 = 1_700_000_000_000;
+        // Baseline:
+        // - id 0001: ESTABLISHED TCP, age 5m (300s), expires in 23:59:51 (86391s) -> est idle = 9s -> t0 - 9000
+        // - id 0002: ESTABLISHED TCP, age 10m (600s), expires in 23:58:00 (86280s) -> est idle = 120s -> t0 - 120_000
+        // - id 0003: UDP SINGLE, age 30s -> fallback idle = 30s -> t0 - 30_000
+        let snap0 = parse_pfctl_states(
+            "\
+all tcp 198.51.100.10:443 <- 192.168.10.42:50001       ESTABLISHED:ESTABLISHED
+   age 00:05:00, expires in 23:59:51, 10:20 pkts, 1000:5000 bytes, rule 180
+   id: 0001 creatorid: aaaa
+   origif: igc0
+all tcp 198.51.100.11:443 <- 192.168.10.42:50002       ESTABLISHED:ESTABLISHED
+   age 00:10:00, expires in 23:58:00, 10:20 pkts, 2000:8000 bytes, rule 180
+   id: 0002 creatorid: aaaa
+   origif: igc0
+all udp 198.51.100.12:443 <- 192.168.10.42:50003       NO_TRAFFIC:SINGLE
+   age 00:00:30, expires in 00:00:25, 2:2 pkts, 200:200 bytes, rule 180
+   id: 0003 creatorid: aaaa
+   origif: igc0
+",
+        );
+
+        let (_, flows0) =
+            tracker.process_snapshot_with_flows_at(&snap0, &devices, &iface_map, None, 2.0, 2, t0);
+        let f0 = |id: &str| flows0.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(f0("0001:aaaa").last_active_unix_ms, t0 - 9_000);
+        assert_eq!(f0("0002:aaaa").last_active_unix_ms, t0 - 120_000);
+        assert_eq!(f0("0003:aaaa").last_active_unix_ms, t0 - 30_000);
+
+        // Poll 2 at t1 = t0 + 5_000:
+        // - 0001 gets traffic delta -> updates to t1
+        // - 0002 stays idle (same bytes) -> keeps t0 - 120_000
+        // - 0004 brand-new state (age 1s <= 4s) -> sets to t1
+        let t1 = t0 + 5_000;
+        let snap1 = parse_pfctl_states(
+            "\
+all tcp 198.51.100.10:443 <- 192.168.10.42:50001       ESTABLISHED:ESTABLISHED
+   age 00:05:05, expires in 23:59:59, 15:25 pkts, 1500:6500 bytes, rule 180
+   id: 0001 creatorid: aaaa
+   origif: igc0
+all tcp 198.51.100.11:443 <- 192.168.10.42:50002       ESTABLISHED:ESTABLISHED
+   age 00:10:05, expires in 23:57:55, 10:20 pkts, 2000:8000 bytes, rule 180
+   id: 0002 creatorid: aaaa
+   origif: igc0
+all tcp 198.51.100.14:443 <- 192.168.10.42:50004       ESTABLISHED:ESTABLISHED
+   age 00:00:01, expires in 23:59:59, 1:1 pkts, 100:200 bytes, rule 180
+   id: 0004 creatorid: aaaa
+   origif: igc0
+",
+        );
+
+        let (_, flows1) =
+            tracker.process_snapshot_with_flows_at(&snap1, &devices, &iface_map, None, 5.0, 2, t1);
+        let f1 = |id: &str| flows1.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(f1("0001:aaaa").last_active_unix_ms, t1);
+        assert_eq!(f1("0002:aaaa").last_active_unix_ms, t0 - 120_000);
+        assert_eq!(f1("0004:aaaa").last_active_unix_ms, t1);
+
+        // Verify union cap retains BOTH high-bandwidth old flows AND low-byte brand-new recent flows
+        let mut many = Vec::new();
+        for i in 0..70_u64 {
+            many.push(ActiveConnection {
+                id: format!("old-bw-{i:03}"),
+                client_mac: "00:00:5e:00:53:02".into(),
+                client_ip: "192.168.10.42".into(),
+                remote_ip: "198.51.100.20".into(),
+                remote_port: 443,
+                destination: "heavy.example".into(),
+                protocol: "TCP/TLS".into(),
+                egress: "WAN".into(),
+                action: "direct".into(),
+                state: "ESTABLISHED".into(),
+                rate_bps: 10_000.0 + (i as f64) * 100.0,
+                rx_bps: 10_000.0 + (i as f64) * 100.0,
+                tx_bps: 0.0,
+                total_bytes: 50_000_000 + i,
+                age_secs: 600,
+                last_active_unix_ms: t0 - 60_000,
+            });
+        }
+        for i in 0..35_u64 {
+            many.push(ActiveConnection {
+                id: format!("new-recent-{i:03}"),
+                client_mac: "00:00:5e:00:53:02".into(),
+                client_ip: "192.168.10.42".into(),
+                remote_ip: "198.51.100.21".into(),
+                remote_port: 443,
+                destination: "fresh.example".into(),
+                protocol: "TCP/TLS".into(),
+                egress: "WAN".into(),
+                action: "direct".into(),
+                state: "ESTABLISHED".into(),
+                rate_bps: 0.0,
+                rx_bps: 0.0,
+                tx_bps: 0.0,
+                total_bytes: 128 + i,
+                age_secs: 1,
+                last_active_unix_ms: t1 + (i as i64) * 10,
+            });
+        }
+        let capped = cap_client_flows(many);
+        assert_eq!(capped.len(), MAX_FLOWS_PER_CLIENT);
+        assert!(capped.iter().any(|f| f.id == "old-bw-069"));
+        assert!(capped.iter().any(|f| f.id == "new-recent-034"));
+        assert_eq!(
+            capped.iter().filter(|f| f.id.starts_with("new-recent-")).count(),
+            35
+        );
     }
 }

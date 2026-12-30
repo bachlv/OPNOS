@@ -12,7 +12,19 @@ import type {
 import { DomainGlyph } from "./DomainGlyph";
 
 const MAX_UI_DNS_ROWS = 250;
-const MAX_UI_FLOWS = 60;
+const MAX_UI_FLOWS = 80;
+
+type FlowSortKey = "bandwidth" | "total" | "recent";
+
+const FLOW_SORT_OPTIONS: ReadonlyArray<{
+  id: FlowSortKey;
+  label: string;
+  title: string;
+}> = [
+  { id: "bandwidth", label: "Bandwidth", title: "Sort by live bandwidth" },
+  { id: "total", label: "Total", title: "Sort by total traffic" },
+  { id: "recent", label: "Recent", title: "Sort by last activity" },
+];
 
 interface ClientLivePanelProps {
   device: DeviceInfo;
@@ -62,14 +74,48 @@ function dnsResultMeta(result: DnsResult): {
   }
 }
 
-function sortFlows(flows: ActiveConnection[]): ActiveConnection[] {
+function fmtLastActive(tsMs: number | undefined, nowMs: number): string | null {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs) || tsMs <= 0) return null;
+  const diffSecs = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
+  if (diffSecs < 4) return "now";
+  if (diffSecs < 60) return `${diffSecs}s`;
+  const mins = Math.floor(diffSecs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+function sortFlows(flows: ActiveConnection[], sortKey: FlowSortKey): ActiveConnection[] {
   return [...flows]
-    .sort(
-      (a, b) =>
-        b.rate_bps - a.rate_bps ||
-        b.total_bytes - a.total_bytes ||
-        a.id.localeCompare(b.id),
-    )
+    .sort((a, b) => {
+      const aLast = a.last_active_unix_ms ?? 0;
+      const bLast = b.last_active_unix_ms ?? 0;
+      switch (sortKey) {
+        case "total":
+          return (
+            b.total_bytes - a.total_bytes ||
+            b.rate_bps - a.rate_bps ||
+            bLast - aLast ||
+            a.id.localeCompare(b.id)
+          );
+        case "recent":
+          return (
+            bLast - aLast ||
+            b.rate_bps - a.rate_bps ||
+            b.total_bytes - a.total_bytes ||
+            a.id.localeCompare(b.id)
+          );
+        case "bandwidth":
+        default:
+          return (
+            b.rate_bps - a.rate_bps ||
+            b.total_bytes - a.total_bytes ||
+            bLast - aLast ||
+            a.id.localeCompare(b.id)
+          );
+      }
+    })
     .slice(0, MAX_UI_FLOWS);
 }
 
@@ -93,10 +139,18 @@ export function ClientLivePanel({
 }: ClientLivePanelProps) {
   const [flows, setFlows] = useState<ActiveConnection[]>([]);
   const [flowsReady, setFlowsReady] = useState(false);
+  const [flowSort, setFlowSort] = useState<FlowSortKey>("bandwidth");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dnsRows, setDnsRows] = useState<DnsQueryEvent[]>([]);
   const [dnsReady, setDnsReady] = useState(false);
   const [dnsPaused, setDnsPaused] = useState(false);
   const [dnsFilter, setDnsFilter] = useState("");
+
+  // Keep relative last-active labels ticking cleanly without layout shift
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 2_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const targetMac = device.mac.toLowerCase();
   const deviceIpSet = useMemo(() => {
@@ -155,7 +209,8 @@ export function ClientLivePanel({
         if (!res.ok) return;
         const data: ClientFlowsResponse = await res.json();
         if (targetMacRef.current === targetMac) {
-          setFlows(sortFlows(data.flows));
+          setFlows(data.flows);
+          setNowMs(Date.now());
           setFlowsReady(true);
         }
       } catch {
@@ -181,7 +236,8 @@ export function ClientLivePanel({
           f.client_mac.toLowerCase() === mac ||
           ips.has(f.client_ip.trim().toLowerCase()),
       );
-      setFlows(sortFlows(mine));
+      setFlows(mine);
+      setNowMs(Date.now());
       setFlowsReady(true);
     });
   }, [subscribeClientFlows]);
@@ -217,6 +273,11 @@ export function ClientLivePanel({
     });
   }, [fetchInitialDns]);
 
+  const sortedFlows = useMemo(
+    () => sortFlows(flows, flowSort),
+    [flows, flowSort],
+  );
+
   const filteredDnsRows = useMemo(() => {
     const q = dnsFilter.trim().toLowerCase();
     if (!q) return dnsRows;
@@ -236,24 +297,51 @@ export function ClientLivePanel({
     <div className="grid grid-cols-1 gap-3 lg:h-[calc(100dvh-268px)] lg:min-h-[420px] lg:grid-cols-12 lg:grid-rows-1 lg:gap-4">
       {/* Left Column: Active connections (5 cols on desktop) */}
       <section className="u5-m-card flex min-h-0 max-h-[65dvh] flex-col md:border md:border-[var(--u5-hairline)] md:shadow-none lg:col-span-5 lg:h-full lg:max-h-none">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-3">
-          <div className="flex items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u5-hairline)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-[length:var(--u5-fs-base)] font-semibold text-[var(--u5-ink)]">
             <Activity size={14} className="shrink-0 text-[var(--u5-blue)]" />
-            <span>Active connections</span>
-            <span className="u5-mono text-[length:var(--u5-fs-sm)] font-normal text-[var(--u5-ink-3)]">
-              {flows.length}
+            <span className="truncate">Active connections</span>
+            <span className="u5-mono shrink-0 text-[length:var(--u5-fs-sm)] font-normal text-[var(--u5-ink-3)]">
+              {sortedFlows.length}
             </span>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Sort active connections"
+            className="inline-flex h-[24px] shrink-0 items-center gap-[2px] whitespace-nowrap rounded-[8px] border border-[var(--u5-ctrl-line)] bg-[var(--u5-pill-track)] p-[2px]"
+          >
+            {FLOW_SORT_OPTIONS.map((opt) => {
+              const active = flowSort === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  title={opt.title}
+                  onClick={() => setFlowSort(opt.id)}
+                  className={`inline-flex h-full cursor-pointer items-center justify-center rounded-[6px] px-2 text-[11px] font-medium leading-none whitespace-nowrap transition ${
+                    active
+                      ? "bg-[var(--u5-surface)] text-[var(--u5-ink)] shadow-[var(--u5-shadow-seg)]"
+                      : "text-[var(--u5-ink-2)] hover:text-[var(--u5-ink)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
         <div className="u5-card-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {flows.length === 0 ? (
+          {sortedFlows.length === 0 ? (
             <div className="px-4 py-10 text-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
               {flowsReady ? "No active connections right now" : "Loading connections…"}
             </div>
           ) : (
             <div className="divide-y divide-[var(--u5-hairline)]">
-            {flows.slice(0, MAX_UI_FLOWS).map((f) => {
+            {sortedFlows.map((f) => {
               const destLabel =
                 f.remote_port > 0
                   ? `${f.destination}:${f.remote_port}`
@@ -271,6 +359,11 @@ export function ClientLivePanel({
                 f.action === "vpn"
                   ? "text-[var(--u5-blue)]"
                   : "text-[var(--u5-ok)]";
+              const lastActiveLabel = fmtLastActive(f.last_active_unix_ms, nowMs);
+              const lastActiveExact =
+                f.last_active_unix_ms && f.last_active_unix_ms > 0
+                  ? `Last active ${fmtDnsTime(f.last_active_unix_ms)}`
+                  : undefined;
 
               return (
                 <div
@@ -295,6 +388,18 @@ export function ClientLivePanel({
                         </span>
                         {showState && (
                           <span className="min-w-0 truncate">{f.state}</span>
+                        )}
+                        {lastActiveLabel && (
+                          <span
+                            title={lastActiveExact}
+                            className={`u5-mono shrink-0 whitespace-nowrap ${
+                              flowSort === "recent" && lastActiveLabel === "now"
+                                ? "text-[var(--u5-ink-2)]"
+                                : "text-[var(--u5-ink-3)]"
+                            }`}
+                          >
+                            {lastActiveLabel}
+                          </span>
                         )}
                       </div>
                     </div>
