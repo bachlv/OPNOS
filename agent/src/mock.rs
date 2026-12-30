@@ -10,6 +10,7 @@ pub struct MockCollector {
     tick_num: u64,
     boot_time_unix: i64,
     totals: HashMap<String, (u64, u64, u64, u64)>,
+    seeded: bool,
 }
 
 impl MockCollector {
@@ -19,13 +20,23 @@ impl MockCollector {
             tick_num: 0,
             boot_time_unix: now - (4 * 86_400 + 13 * 3600 + 27 * 60),
             totals: HashMap::new(),
+            seeded: false,
+        }
+    }
+
+    pub fn take_seed_needed(&mut self) -> bool {
+        if self.seeded {
+            false
+        } else {
+            self.seeded = true;
+            true
         }
     }
 
     pub fn collect_hello(&self) -> HelloPayload {
         HelloPayload {
             agent_version: format!("{}-mock", env!("CARGO_PKG_VERSION")),
-            hostname: "opnsense.home.arpa".to_string(),
+            hostname: "opnsense.local".to_string(),
             os_version: "FreeBSD 15.1-RELEASE-p8".to_string(),
             cpu_model: "Intel(R) N150".to_string(),
             cpu_cores: 4,
@@ -41,10 +52,10 @@ impl MockCollector {
         self.tick_num += 1;
         let t = self.tick_num as f64;
 
-        let user = round2(12.0 + 7.5 * (t * 0.17).sin().abs() + 2.5 * (t * 0.53).cos().abs());
+        let user = round2(10.5 + 6.5 * (t * 0.17).sin().abs() + 2.2 * (t * 0.53).cos().abs());
         let nice = round2(0.4 + 0.3 * (t * 0.11).sin().abs());
-        let sys = round2(6.5 + 3.2 * (t * 0.23).cos().abs());
-        let intr = round2(2.2 + 2.8 * (t * 0.31).sin().abs());
+        let sys = round2(5.2 + 2.8 * (t * 0.23).cos().abs());
+        let intr = round2(1.8 + 2.1 * (t * 0.31).sin().abs());
         let total = round2((user + nice + sys + intr).min(98.0));
         let idle = round2((100.0 - total).max(0.0));
 
@@ -62,9 +73,9 @@ impl MockCollector {
             cpu_sys_pct: sys,
             cpu_intr_pct: intr,
             cpu_idle_pct: idle,
-            load_1m: round2(0.38 + 0.28 * (t * 0.09).sin().abs()),
-            load_5m: round2(0.44 + 0.12 * (t * 0.04).cos().abs()),
-            load_15m: 0.41,
+            load_1m: round2(0.32 + 0.24 * (t * 0.09).sin().abs()),
+            load_5m: round2(0.39 + 0.11 * (t * 0.04).cos().abs()),
+            load_15m: 0.37,
             mem_total_bytes: mem_total,
             mem_used_bytes: mem_used,
             mem_active_bytes: mem_active,
@@ -72,28 +83,41 @@ impl MockCollector {
             mem_inactive_bytes: mem_inactive,
             mem_free_bytes: mem_free,
             uptime_secs: (now_unix_secs() - self.boot_time_unix).max(0) as u64,
-            wan_ipv4: Some("203.0.113.42".to_string()),
-            wan_ipv6_prefix: Some("2001:db8:100:10::/64".to_string()),
+            wan_ipv4: Some("203.0.113.24".to_string()),
+            wan_ipv6_prefix: Some("2001:db8:20::/64".to_string()),
         };
 
         let mut rates = Vec::with_capacity(ifaces.len());
         for (idx, (iface, label)) in ifaces.iter().enumerate() {
-            let phase = t * 0.21 + (idx as f64) * 1.1;
+            let phase = t * 0.19 + (idx as f64) * 1.1;
             let (base_rx_mbps, base_tx_mbps) = match label.as_str() {
-                "WAN" | "GPON" => (145.0, 42.0),
-                "LAN" => (118.0, 38.0),
+                "WAN" | "GPON" => (185.0, 68.0),
+                "LAN" => (148.0, 52.0),
                 "NAS" => (410.0, 225.0),
                 "PRXMX" => (86.0, 64.0),
                 "IoT" => (4.2, 1.8),
-                "ProtonSG" => (28.0, 9.5),
-                "ProtonVN" => (12.0, 4.1),
+                "WG-SG" | "ProtonSG" => (34.0, 12.5),
+                "WG-Backup" | "ProtonVN" => (14.0, 4.8),
                 "TLSCL" => (6.5, 5.2),
                 _ => (10.0, 3.0),
             };
-            let rx_bps =
-                ((base_rx_mbps * (0.55 + 0.45 * phase.sin().abs())) * 1_000_000.0) as u64;
-            let tx_bps =
-                ((base_tx_mbps * (0.50 + 0.50 * (phase * 1.3).cos().abs())) * 1_000_000.0) as u64;
+            // Multi-scale envelope + realistic bursts so 2m and 15m histograms look organic
+            let slow_env = 0.35 + 0.65 * ((t * 0.014 + (idx as f64) * 0.7).sin() * 0.5 + 0.5);
+            let burst_rx = ((t * 0.043 + (idx as f64) * 0.9).sin().max(0.0)).powi(4) * 0.85;
+            let burst_tx = ((t * 0.037 + 1.4 + (idx as f64) * 0.6).cos().max(0.0)).powi(4) * 0.90;
+            let rx_wave = (0.14
+                + 0.34 * phase.sin().abs()
+                + 0.22 * (phase * 1.93 + 0.6).cos().abs())
+                * slow_env
+                + burst_rx;
+            let tx_wave = (0.12
+                + 0.32 * (phase * 1.27 + 0.4).cos().abs()
+                + 0.20 * (phase * 2.41).sin().abs())
+                * (0.40 + 0.60 * ((t * 0.019 + 1.1).cos() * 0.5 + 0.5))
+                + burst_tx;
+
+            let rx_bps = ((base_rx_mbps * rx_wave) * 1_000_000.0) as u64;
+            let tx_bps = ((base_tx_mbps * tx_wave) * 1_000_000.0) as u64;
             let rx_pps = (rx_bps / 8 / 980).max(12);
             let tx_pps = (tx_bps / 8 / 760).max(8);
 
@@ -119,7 +143,7 @@ impl MockCollector {
                 tx_packets_total: entry.3,
                 rx_errors: 0,
                 tx_errors: 0,
-                rx_drops: if label == "WAN" { 3 } else { 0 },
+                rx_drops: if label == "WAN" { 2 } else { 0 },
                 tx_drops: 0,
                 link_up: true,
             });
@@ -130,35 +154,35 @@ impl MockCollector {
                 name: "WAN_PPPOE".to_string(),
                 source: GatewaySource::Dpinger,
                 target: None,
-                rtt_ms: round2(3.8 + 0.9 * (t * 0.2).sin().abs()),
-                stddev_ms: round2(0.32 + 0.15 * (t * 0.4).cos().abs()),
+                rtt_ms: round2(3.6 + 0.8 * (t * 0.2).sin().abs()),
+                stddev_ms: round2(0.28 + 0.14 * (t * 0.4).cos().abs()),
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
             GatewayStatus {
-                name: "ProtonSG_v4".to_string(),
+                name: "WG-SG_v4".to_string(),
                 source: GatewaySource::Dpinger,
                 target: None,
-                rtt_ms: round2(49.5 + 4.2 * (t * 0.15).sin().abs()),
-                stddev_ms: round2(0.71 + 0.4 * (t * 0.3).cos().abs()),
+                rtt_ms: round2(41.5 + 3.6 * (t * 0.15).sin().abs()),
+                stddev_ms: round2(0.64 + 0.35 * (t * 0.3).cos().abs()),
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
             GatewayStatus {
-                name: "ProtonSG_v6".to_string(),
+                name: "WG-SG_v6".to_string(),
                 source: GatewaySource::Dpinger,
                 target: None,
-                rtt_ms: round2(51.8 + 3.8 * (t * 0.14).cos().abs()),
-                stddev_ms: round2(0.84 + 0.3 * (t * 0.25).sin().abs()),
+                rtt_ms: round2(43.2 + 3.4 * (t * 0.14).cos().abs()),
+                stddev_ms: round2(0.72 + 0.28 * (t * 0.25).sin().abs()),
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
             GatewayStatus {
-                name: "ProtonVN_v4".to_string(),
+                name: "WG-Backup_v4".to_string(),
                 source: GatewaySource::Dpinger,
                 target: None,
-                rtt_ms: round2(18.2 + 2.4 * (t * 0.19).cos().abs()),
-                stddev_ms: round2(0.45 + 0.2 * (t * 0.27).sin().abs()),
+                rtt_ms: round2(18.4 + 2.1 * (t * 0.19).cos().abs()),
+                stddev_ms: round2(0.42 + 0.18 * (t * 0.27).sin().abs()),
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
@@ -166,8 +190,8 @@ impl MockCollector {
                 name: "Cloudflare".to_string(),
                 source: GatewaySource::TcpProbe,
                 target: Some("1.1.1.1:443".to_string()),
-                rtt_ms: round2(4.6 + 1.1 * (t * 0.12).sin().abs()),
-                stddev_ms: 0.41,
+                rtt_ms: round2(4.4 + 0.9 * (t * 0.12).sin().abs()),
+                stddev_ms: 0.38,
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
@@ -175,8 +199,8 @@ impl MockCollector {
                 name: "Google".to_string(),
                 source: GatewaySource::TcpProbe,
                 target: Some("8.8.8.8:443".to_string()),
-                rtt_ms: round2(9.2 + 1.8 * (t * 0.16).cos().abs()),
-                stddev_ms: 0.63,
+                rtt_ms: round2(8.9 + 1.5 * (t * 0.16).cos().abs()),
+                stddev_ms: 0.56,
                 loss_pct: 0.0,
                 status: GatewayHealth::Up,
             },
@@ -190,9 +214,9 @@ impl MockCollector {
         vec![
             DeviceInfo {
                 mac: "00:00:5e:00:53:01".into(),
-                ipv4s: vec!["192.168.10.98".into()],
-                ipv6s: vec!["2001:db8:100:10::98".into(), "fe80::200:5eff:fe00:5301".into()],
-                hostname: Some("macbook-pro".into()),
+                ipv4s: vec!["192.168.10.20".into()],
+                ipv6s: vec!["2001:db8:20::20".into(), "fe80::200:5eff:fe00:5301".into()],
+                hostname: Some("studio-mac".into()),
                 vendor: Some("Apple, Inc.".into()),
                 iface: "igc0".into(),
                 iface_label: "LAN".into(),
@@ -201,9 +225,20 @@ impl MockCollector {
             },
             DeviceInfo {
                 mac: "00:00:5e:00:53:02".into(),
-                ipv4s: vec!["192.168.10.104".into()],
-                ipv6s: vec!["fe80::200:5eff:fe00:5302".into()],
-                hostname: Some("iphone-pro".into()),
+                ipv4s: vec!["192.168.10.42".into()],
+                ipv6s: vec!["2001:db8:20::42".into(), "fe80::200:5eff:fe00:5302".into()],
+                hostname: Some("macbook-pro".into()),
+                vendor: Some("Apple, Inc.".into()),
+                iface: "igc0".into(),
+                iface_label: "LAN".into(),
+                lease_expiry_unix: Some(exp - 3600),
+                status: DeviceStatus::Online,
+            },
+            DeviceInfo {
+                mac: "00:00:5e:00:53:03".into(),
+                ipv4s: vec!["192.168.10.55".into()],
+                ipv6s: vec!["fe80::200:5eff:fe00:5303".into()],
+                hostname: Some("ipad-pro".into()),
                 vendor: Some("Apple, Inc.".into()),
                 iface: "igc0".into(),
                 iface_label: "LAN".into(),
@@ -211,10 +246,32 @@ impl MockCollector {
                 status: DeviceStatus::Online,
             },
             DeviceInfo {
-                mac: "00:00:5e:00:53:03".into(),
-                ipv4s: vec!["192.168.20.2".into()],
+                mac: "00:00:5e:00:53:04".into(),
+                ipv4s: vec!["192.168.10.68".into()],
                 ipv6s: vec![],
-                hostname: Some("truenas".into()),
+                hostname: Some("apple-tv".into()),
+                vendor: Some("Apple, Inc.".into()),
+                iface: "igc0".into(),
+                iface_label: "LAN".into(),
+                lease_expiry_unix: Some(exp - 5400),
+                status: DeviceStatus::Online,
+            },
+            DeviceInfo {
+                mac: "00:00:5e:00:53:05".into(),
+                ipv4s: vec!["192.168.10.84".into()],
+                ipv6s: vec!["2001:db8:20::84".into()],
+                hostname: Some("workstation".into()),
+                vendor: Some("Intel Corporate".into()),
+                iface: "igc0".into(),
+                iface_label: "LAN".into(),
+                lease_expiry_unix: Some(exp - 1800),
+                status: DeviceStatus::Online,
+            },
+            DeviceInfo {
+                mac: "00:00:5e:00:53:06".into(),
+                ipv4s: vec!["192.168.20.10".into()],
+                ipv6s: vec![],
+                hostname: Some("backup-nas".into()),
                 vendor: Some("Intel Corporate".into()),
                 iface: "igc1".into(),
                 iface_label: "NAS".into(),
@@ -222,9 +279,9 @@ impl MockCollector {
                 status: DeviceStatus::Online,
             },
             DeviceInfo {
-                mac: "00:00:5e:00:53:04".into(),
+                mac: "00:00:5e:00:53:07".into(),
                 ipv4s: vec!["192.168.40.10".into()],
-                ipv6s: vec!["fe80::200:5eff:fe00:5304".into()],
+                ipv6s: vec!["fe80::200:5eff:fe00:5307".into()],
                 hostname: Some("pve-node1".into()),
                 vendor: Some("Proxmox Server Solutions".into()),
                 iface: "vtnet1".into(),
@@ -233,32 +290,10 @@ impl MockCollector {
                 status: DeviceStatus::Online,
             },
             DeviceInfo {
-                mac: "00:00:5e:00:53:05".into(),
-                ipv4s: vec!["192.168.40.21".into()],
-                ipv6s: vec![],
-                hostname: Some("k3s-worker-01".into()),
-                vendor: Some("Proxmox Server Solutions".into()),
-                iface: "vtnet1".into(),
-                iface_label: "PRXMX".into(),
-                lease_expiry_unix: Some(exp - 1800),
-                status: DeviceStatus::Online,
-            },
-            DeviceInfo {
-                mac: "00:00:5e:00:53:06".into(),
+                mac: "00:00:5e:00:53:08".into(),
                 ipv4s: vec!["192.168.30.15".into()],
                 ipv6s: vec![],
-                hostname: Some("livingroom-ac".into()),
-                vendor: Some("Espressif Inc.".into()),
-                iface: "vlan0.2".into(),
-                iface_label: "IoT".into(),
-                lease_expiry_unix: Some(exp - 12000),
-                status: DeviceStatus::Online,
-            },
-            DeviceInfo {
-                mac: "00:00:5e:00:53:07".into(),
-                ipv4s: vec!["192.168.30.22".into()],
-                ipv6s: vec![],
-                hostname: Some("hue-bridge".into()),
+                hostname: Some("smart-hub".into()),
                 vendor: Some("Signify B.V.".into()),
                 iface: "vlan0.2".into(),
                 iface_label: "IoT".into(),
@@ -266,10 +301,10 @@ impl MockCollector {
                 status: DeviceStatus::Online,
             },
             DeviceInfo {
-                mac: "00:00:5e:00:53:08".into(),
+                mac: "00:00:5e:00:53:09".into(),
                 ipv4s: vec!["192.168.30.48".into()],
                 ipv6s: vec![],
-                hostname: Some("roborock-s8".into()),
+                hostname: Some("robot-vacuum".into()),
                 vendor: Some("Beijing Roborock Technology".into()),
                 iface: "vlan0.2".into(),
                 iface_label: "IoT".into(),

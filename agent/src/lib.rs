@@ -162,6 +162,26 @@ async fn connect_and_stream(
     )
     .await?;
 
+    // 2b. In mock mode, pre-seed the last ~2 minutes of synthetic ticks (inside the 2m
+    // window) so the live throughput histogram and sparklines render immediately on startup.
+    #[allow(irrefutable_let_patterns)]
+    if let CollectorBackend::Mock(mock) = backend {
+        if mock.take_seed_needed() {
+            let now_ms = now_unix_ms();
+            let seed_count: i64 = 115;
+            for i in (1..=seed_count).rev() {
+                let (system, interfaces, gateways) = mock.collect_tick(&config.interfaces);
+                let envelope = AgentEnvelope::Tick(TickPayload {
+                    ts_unix_ms: now_ms - i * 1_000,
+                    system,
+                    interfaces,
+                    gateways,
+                });
+                send_envelope(&mut ws_tx, &envelope).await?;
+            }
+        }
+    }
+
     let mut tick_timer = interval(Duration::from_millis(config.tick_interval_ms));
     tick_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 

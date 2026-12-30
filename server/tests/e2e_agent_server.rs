@@ -142,7 +142,7 @@ async fn end_to_end_mock_agent_and_server_ws_and_rest() {
     assert!(status.agent_connected);
     assert_eq!(
         status.hello.as_ref().unwrap().hostname,
-        "opnsense.home.arpa"
+        "opnsense.local"
     );
     assert!(status.latest_tick.is_some());
 

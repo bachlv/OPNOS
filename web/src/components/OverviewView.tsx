@@ -216,16 +216,16 @@ export function OverviewView({
     return { healthSegments: segments, healthPct: pct, wanLossPct: currentLoss };
   }, [gateways, liveHistory, wanIface]);
 
-  // Horizontal 5-icon latency strip: prioritize Cloudflare, Google, ProtonSG v4, ProtonSG v6, ProtonVN
+  // Horizontal 5-icon latency strip: prioritize Cloudflare, Google, primary VPN v4/v6, backup VPN
   const probeStrip = useMemo(() => {
     const score = (g: GatewayStatus) => {
       const n = g.name.toLowerCase();
       if (n.includes("cloudflare")) return 1;
       if (n.includes("google")) return 2;
-      if (n.includes("protonsg") && n.includes("v4")) return 3;
-      if (n.includes("protonsg") && n.includes("v6")) return 4;
-      if (n.includes("protonsg")) return 3.5;
-      if (n.includes("protonvn")) return 5;
+      if ((n.includes("protonsg") || n.includes("wg-sg")) && n.includes("v4")) return 3;
+      if ((n.includes("protonsg") || n.includes("wg-sg")) && n.includes("v6")) return 4;
+      if (n.includes("protonsg") || n.includes("wg-sg")) return 3.5;
+      if (n.includes("protonvn") || n.includes("wg-backup")) return 5;
       if (n.includes("wan")) return 6;
       return 10;
     };
