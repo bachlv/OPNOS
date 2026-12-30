@@ -3,6 +3,7 @@ use std::path::Path;
 
 use opnsense_shared::{DeviceInfo, DeviceStatus};
 use tokio::process::Command;
+use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseEntry {
@@ -336,42 +337,57 @@ fn lookup_oui(mac: &str, oui_map: &HashMap<String, String>) -> Option<String> {
     if oui_map.is_empty() {
         return None;
     }
-    let hex_only: String = mac.chars().filter(|c| *c != ':').collect();
+    let hex_only: String = mac
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_uppercase();
     if hex_only.len() < 6 {
         return None;
     }
-    let prefix6 = hex_only[..6].to_ascii_uppercase();
-    if let Some(v) = oui_map.get(&prefix6) {
-        return Some(v.clone());
+    // Check MA-S (36-bit / 9 hex), MA-M (28-bit / 7 hex), then standard MA-L (24-bit / 6 hex)
+    for prefix_len in [9usize, 7, 6] {
+        if hex_only.len() >= prefix_len {
+            if let Some(v) = oui_map.get(&hex_only[..prefix_len]) {
+                return Some(v.clone());
+            }
+        }
     }
-    let colon_prefix = mac[..8].to_ascii_uppercase();
-    oui_map.get(&colon_prefix).cloned()
+    if mac.len() >= 8 {
+        let colon_prefix = mac[..8].to_ascii_uppercase();
+        if let Some(v) = oui_map.get(&colon_prefix) {
+            return Some(v.clone());
+        }
+    }
+    None
 }
 
-/// Best-effort loader for OPNsense's hostwatch OUI database using the `sqlite3` CLI
-/// (avoids linking libsqlite3 into the FreeBSD agent binary).
-pub async fn load_oui_table(db_path: &str) -> HashMap<String, String> {
+/// Resolves an external CLI binary across common FreeBSD/Unix absolute paths so
+/// `service(8)` / `rc.d` runs (which strip `/usr/local/bin` from `PATH`) still succeed.
+pub fn resolve_command_path(
+    env_override: Option<&str>,
+    candidates: &[&str],
+    fallback: &str,
+) -> String {
+    if let Some(var) = env_override {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    for cand in candidates {
+        if Path::new(cand).is_file() {
+            return (*cand).to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+/// Parses tab-separated `<assignment>\t<organization_name>` lines returned by `sqlite3`.
+pub fn parse_oui_tsv(text: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    if !Path::new(db_path).exists() {
-        return map;
-    }
-    let Ok(output) = Command::new("sqlite3")
-        .args([
-            "-readonly",
-            "-separator",
-            "\t",
-            db_path,
-            "SELECT assignment, organization_name FROM oui;",
-        ])
-        .output()
-        .await
-    else {
-        return map;
-    };
-    if !output.status.success() {
-        return map;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
     for line in text.lines() {
         if let Some((assignment, org)) = line.split_once('\t') {
             let key: String = assignment
@@ -389,6 +405,76 @@ pub async fn load_oui_table(db_path: &str) -> HashMap<String, String> {
     map
 }
 
+/// Best-effort loader for OPNsense's hostwatch OUI database using the `sqlite3` CLI
+/// (avoids linking libsqlite3 into the FreeBSD agent binary).
+pub async fn load_oui_table(db_path: &str) -> HashMap<String, String> {
+    if !Path::new(db_path).exists() {
+        warn!(path = db_path, "OUI database file not found; device vendors will be empty");
+        return HashMap::new();
+    }
+
+    let sqlite3_bin = resolve_command_path(
+        Some("SQLITE3_BIN"),
+        &[
+            "/usr/local/bin/sqlite3",
+            "/usr/bin/sqlite3",
+            "/opt/homebrew/bin/sqlite3",
+        ],
+        "sqlite3",
+    );
+
+    let output = match Command::new(&sqlite3_bin)
+        .args([
+            "-readonly",
+            "-batch",
+            "-noheader",
+            "-list",
+            "-cmd",
+            ".timeout 5000",
+            "-separator",
+            "\t",
+            db_path,
+            "SELECT assignment, organization_name FROM oui;",
+        ])
+        .output()
+        .await
+    {
+        Ok(out) => out,
+        Err(err) => {
+            warn!(
+                bin = %sqlite3_bin,
+                path = db_path,
+                error = %err,
+                "failed to execute sqlite3 for OUI vendor table"
+            );
+            return HashMap::new();
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        warn!(
+            bin = %sqlite3_bin,
+            path = db_path,
+            status = %output.status,
+            stderr = %stderr.trim(),
+            "sqlite3 OUI query failed"
+        );
+        return HashMap::new();
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let map = parse_oui_tsv(&text);
+    if map.is_empty() {
+        warn!(
+            bin = %sqlite3_bin,
+            path = db_path,
+            "OUI query succeeded but returned 0 entries"
+        );
+    }
+    map
+}
+
 pub async fn collect_devices(
     leases_path: &str,
     iface_map: &HashMap<String, String>,
@@ -399,7 +485,8 @@ pub async fn collect_devices(
         .map(|s| parse_dnsmasq_leases(&s))
         .unwrap_or_default();
 
-    let arp = Command::new("arp")
+    let arp_bin = resolve_command_path(None, &["/usr/sbin/arp"], "arp");
+    let arp = Command::new(&arp_bin)
         .arg("-an")
         .output()
         .await
@@ -408,7 +495,8 @@ pub async fn collect_devices(
         .map(|o| parse_arp_an(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
 
-    let ndp = Command::new("ndp")
+    let ndp_bin = resolve_command_path(None, &["/usr/sbin/ndp"], "ndp");
+    let ndp = Command::new(&ndp_bin)
         .arg("-an")
         .output()
         .await
@@ -542,5 +630,96 @@ fe80::99%vlan0.2                     (incomplete)       vlan0.2 expired I
         assert_eq!(label_for("aa:aa:aa:00:00:03"), Some("IoT"));
         assert_eq!(label_for("aa:aa:aa:00:00:04"), Some("PRXMX"));
         assert_eq!(label_for("aa:aa:aa:00:00:05"), Some("GPON"));
+    }
+
+    #[test]
+    fn resolve_command_path_prefers_existing_absolute_candidate() {
+        let tmp_bin = std::env::temp_dir().join(format!(
+            "opnsense_fake_sqlite3_{}",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_bin, "#!/bin/sh\n").unwrap();
+        let tmp_str = tmp_bin.to_string_lossy().into_owned();
+
+        let resolved = resolve_command_path(
+            None,
+            &["/nonexistent/path/sqlite3", tmp_str.as_str()],
+            "sqlite3",
+        );
+        assert_eq!(resolved, tmp_str);
+
+        let fallback = resolve_command_path(None, &["/nonexistent/path/sqlite3"], "sqlite3");
+        assert_eq!(fallback, "sqlite3");
+
+        let _ = std::fs::remove_file(&tmp_bin);
+    }
+
+    #[tokio::test]
+    async fn load_oui_table_reads_sqlite_db_and_populates_device_vendor() {
+        let db_path = std::env::temp_dir().join(format!(
+            "opnsense_oui_regression_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let db_str = db_path.to_string_lossy().into_owned();
+
+        let sqlite3_bin = resolve_command_path(
+            Some("SQLITE3_BIN"),
+            &[
+                "/usr/local/bin/sqlite3",
+                "/usr/bin/sqlite3",
+                "/opt/homebrew/bin/sqlite3",
+            ],
+            "sqlite3",
+        );
+
+        let status = Command::new(&sqlite3_bin)
+            .args([
+                db_str.as_str(),
+                "CREATE TABLE oui (assignment TEXT, organization_name TEXT); \
+                 INSERT INTO oui VALUES ('00005E', 'IANA Documentation'); \
+                 INSERT INTO oui VALUES ('02:00:00', 'Local Example Labs'); \
+                 INSERT INTO oui VALUES ('020000123', 'Local Specific Subunit');",
+            ])
+            .status()
+            .await
+            .expect("sqlite3 CLI must be available to run OUI regression test");
+        assert!(status.success(), "failed to seed temporary OUI sqlite db");
+
+        let oui_map = load_oui_table(&db_str).await;
+        assert_eq!(oui_map.len(), 3);
+        assert_eq!(
+            oui_map.get("00005E").map(String::as_str),
+            Some("IANA Documentation")
+        );
+        assert_eq!(
+            oui_map.get("020000").map(String::as_str),
+            Some("Local Example Labs")
+        );
+        assert_eq!(
+            oui_map.get("020000123").map(String::as_str),
+            Some("Local Specific Subunit")
+        );
+
+        let leases = parse_dnsmasq_leases(
+            "1798621200 00:00:5e:00:53:01 192.168.10.20 studio-mac *\n\
+             1798621200 02:00:00:12:34:56 192.168.10.21 sensor-01 *\n\
+             1798621200 02:00:00:99:88:77 192.168.10.22 nas-01 *\n",
+        );
+        let mut iface_map = HashMap::new();
+        iface_map.insert("igc0".into(), "LAN".into());
+
+        let devices = merge_devices(&leases, &[], &[], &iface_map, &oui_map);
+        let vendor_for = |mac: &str| {
+            devices
+                .iter()
+                .find(|d| d.mac == mac)
+                .and_then(|d| d.vendor.as_deref())
+        };
+        assert_eq!(vendor_for("00:00:5e:00:53:01"), Some("IANA Documentation"));
+        assert_eq!(vendor_for("02:00:00:12:34:56"), Some("Local Specific Subunit"));
+        assert_eq!(vendor_for("02:00:00:99:88:77"), Some("Local Example Labs"));
+
+        let _ = std::fs::remove_file(&db_path);
     }
 }

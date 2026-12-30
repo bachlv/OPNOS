@@ -27,6 +27,7 @@ start_precmd="opnsense_os_agent_prestart"
 
 opnsense_os_agent_prestart()
 {
+    export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:${PATH:-}"
     if [ ! -x "${opnsense_os_agent_bin}" ]; then
         err 1 "${opnsense_os_agent_bin} is not executable"
     fi
