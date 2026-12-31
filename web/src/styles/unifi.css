@@ -798,6 +798,15 @@
   pointer-events: none;
 }
 
+/* Topology spotlight dimming (matched to HomeLab OS) */
+.observe-spot-node {
+  transition: opacity 150ms ease;
+}
+
+.observe-spot-node[data-spot="off"] {
+  opacity: 0.25;
+}
+
 .bk-lead > b,
 .bk-boot,
 .bk-ferrule,

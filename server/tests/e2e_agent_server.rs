@@ -699,8 +699,10 @@ async fn spa_fallback_serves_index_html_and_assets() {
         "/interfaces",
         "/interfaces?iface=WAN",
         "/gateways",
+        "/topology",
         "/settings",
         "/settings?tab=paired-devices",
+        "/settings?tab=access-points",
         "/unknown/path",
     ] {
         let resp = app
@@ -871,4 +873,477 @@ async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
     let _ = std::fs::remove_file(db_path.with_file_name("server.key"));
+}
+
+#[tokio::test]
+async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use opnsense_shared::{
+        AccessPointView, AccessPointsResponse, CreateApRequest, TestApHttpRequest, TestApResult,
+        TopologyResponse, UpdateApRequest,
+    };
+    use serde_json::{json, Value};
+
+    // Spawn a lightweight mock OpenWrt /ubus HTTP server simulating Root AP + Satellite Mesh AP
+    async fn spawn_mock_ubus(
+        hostname: &'static str,
+        model: &'static str,
+        mesh_bssid: &'static str,
+        peer_mesh_mac: &'static str,
+        ap_bssid_5g: &'static str,
+        wired_carrier: bool,
+        station_mac: &'static str,
+        station_band_ifname: &'static str,
+        expected_pass: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let router = Router::new().route(
+            "/ubus",
+            post(move |Json(body): Json<Value>| async move {
+                let id = body.get("id").cloned().unwrap_or(json!(1));
+                let params = body.get("params").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let obj = params.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                let method = params.get(2).and_then(|v| v.as_str()).unwrap_or("");
+                let args = params.get(3).cloned().unwrap_or(json!({}));
+
+                let result = match (obj, method) {
+                    ("session", "login") => {
+                        let user = args.get("username").and_then(|v| v.as_str()).unwrap_or("");
+                        let pass = args.get("password").and_then(|v| v.as_str()).unwrap_or("");
+                        if user == "opnos" && pass == expected_pass {
+                            json!([0, { "ubus_rpc_session": "test-session-token-01", "timeout": 300 }])
+                        } else {
+                            json!([6])
+                        }
+                    }
+                    ("system", "board") => json!([0, {
+                        "hostname": hostname,
+                        "model": model,
+                        "release": { "distribution": "OpenWrt", "version": "25.12.7", "description": "OpenWrt 25.12.7" }
+                    }]),
+                    ("system", "info") => json!([0, {
+                        "uptime": 7200,
+                        "load": [6553, 3276, 1638],
+                        "memory": { "total": 256000000, "available": 160000000 }
+                    }]),
+                    ("network.wireless", "status") => json!([0, {
+                        "radio0": {
+                            "up": true,
+                            "disabled": false,
+                            "config": { "band": "2g", "channel": "1" },
+                            "interfaces": [
+                                { "ifname": "phy0-ap0", "config": { "mode": "ap", "ssid": "HomeLab-IoT", "network": ["iot"], "disabled": false } }
+                            ]
+                        },
+                        "radio1": {
+                            "up": true,
+                            "disabled": false,
+                            "config": { "band": "5g", "channel": "149" },
+                            "interfaces": [
+                                { "ifname": "phy1-ap0", "config": { "mode": "ap", "ssid": "HomeLab", "network": ["lan"], "disabled": false } },
+                                { "ifname": "phy1-mesh0", "config": { "mode": "mesh", "mesh_id": "homelab-mesh", "network": ["batmesh"], "disabled": false } }
+                            ]
+                        }
+                    }]),
+                    ("iwinfo", "info") => {
+                        let dev = args.get("device").and_then(|v| v.as_str()).unwrap_or("");
+                        if dev == "phy1-mesh0" {
+                            json!([0, { "bssid": mesh_bssid, "channel": 149, "frequency": 5745, "ssid": "homelab-mesh" }])
+                        } else if dev == "phy1-ap0" {
+                            json!([0, { "bssid": ap_bssid_5g, "channel": 149, "frequency": 5745, "ssid": "HomeLab" }])
+                        } else {
+                            json!([0, { "bssid": "02:00:00:00:00:99", "channel": 1, "frequency": 2412, "ssid": "HomeLab-IoT" }])
+                        }
+                    }
+                    ("iwinfo", "assoclist") => {
+                        let dev = args.get("device").and_then(|v| v.as_str()).unwrap_or("");
+                        if dev == "phy1-mesh0" {
+                            json!([0, { "results": [{
+                                "mac": peer_mesh_mac,
+                                "signal": -58,
+                                "noise": -92,
+                                "inactive": 0,
+                                "mesh plink": "ESTAB",
+                                "rx": { "rate": 960700 },
+                                "tx": { "rate": 864800 }
+                            }] }])
+                        } else if dev == station_band_ifname {
+                            json!([0, { "results": [{
+                                "mac": station_mac,
+                                "signal": -52,
+                                "noise": -92,
+                                "inactive": 20,
+                                "rx": { "rate": 1200900 },
+                                "tx": { "rate": 864800 }
+                            }] }])
+                        } else {
+                            json!([0, { "results": [] }])
+                        }
+                    }
+                    ("network.device", "status") => json!([0, {
+                        "eth0": { "type": "Network device", "carrier": true },
+                        "wan": { "type": "Network device", "carrier": wired_carrier }
+                    }]),
+                    _ => json!([4]),
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, handle)
+    }
+
+    let (root_ap_addr, root_ap_task) = spawn_mock_ubus(
+        "ap-root",
+        "Example AP Pro",
+        "02:00:00:00:00:11",
+        "02:00:00:00:00:22",
+        "02:00:00:00:00:12",
+        true,
+        "00:00:5e:00:53:01", // studio-mac from mock agent on 5 GHz
+        "phy1-ap0",
+        "test-ap-secret-1",
+    )
+    .await;
+
+    let (sat_ap_addr, sat_ap_task) = spawn_mock_ubus(
+        "ap-sat",
+        "Example AP Mesh",
+        "02:00:00:00:00:22",
+        "02:00:00:00:00:11",
+        "02:00:00:00:00:23",
+        false,
+        "00:00:5e:00:53:08", // smart-hub from mock agent on 2.4 GHz IoT
+        "phy0-ap0",
+        "test-ap-secret-2",
+    )
+    .await;
+
+    let base = std::env::temp_dir().join(format!("opnsense_e2e_aps_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let db_path = base.join("opnsense.db");
+    let server_key_path = base.join("server.key");
+    let agent_key_path = base.join("agent.key");
+
+    // Pre-generate agent keypair and pre-authorize it via allowed_agent_pubkeys
+    let (agent_kp, _) = StaticKeypair::load_or_generate(&agent_key_path).unwrap();
+
+    let server_cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".to_string(),
+        db_path: db_path.to_str().unwrap().to_string(),
+        agent_token: String::new(),
+        server_key_path: Some(server_key_path.to_str().unwrap().to_string()),
+        allowed_agent_pubkeys: vec![agent_kp.pubkey_b64()],
+        web_dir: "./web/dist".to_string(),
+        db_flush_interval_secs: 300,
+    };
+    let state = create_state(&server_cfg).unwrap();
+    let app = build_router(state.clone(), &server_cfg.web_dir);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_app = app.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    // Launch mock agent connected over Noise_IK
+    let interfaces = parse_kv_list(DEFAULT_INTERFACE_MAP);
+    let interface_map = interfaces.iter().cloned().collect();
+    let agent_cfg = AgentConfig {
+        server_url: format!("ws://{addr}/ws/agent"),
+        token: String::new(),
+        server_pubkey: state.server_keypair.pubkey_b64(),
+        key_path: agent_key_path.to_str().unwrap().to_string(),
+        interfaces,
+        interface_map,
+        wan_probes: vec![],
+        tick_interval_ms: 500,
+        devices_interval_ms: 5_000,
+        pf_poll_interval_secs: 1,
+        probe_interval_ms: 5_000,
+        mock_mode: true,
+        dpinger_dir: "/nonexistent".into(),
+        dnsmasq_leases_path: "/nonexistent".into(),
+        oui_db_path: "/nonexistent".into(),
+        unbound_conf_path: "/nonexistent".into(),
+        unbound_host_entries_path: "/nonexistent".into(),
+        unbound_duckdb_path: "/nonexistent".into(),
+        unbound_cache_interval_secs: 30,
+        dns_poll_interval_secs: 1,
+    };
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let agent_task = tokio::spawn(async move {
+        run_agent(agent_cfg, shutdown_rx).await;
+    });
+
+    // Wait until agent connects and pushes devices
+    for _ in 0..40 {
+        let st = state.inner.read().await;
+        if st.agent_connected && !st.devices.is_empty() {
+            break;
+        }
+        drop(st);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(state.inner.read().await.agent_connected);
+
+    // 1. Verify graceful degradation of GET /api/topology with zero paired APs
+    let topo_empty_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/topology").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(topo_empty_resp.status(), StatusCode::OK);
+    let topo_empty: TopologyResponse = serde_json::from_slice(
+        &topo_empty_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert!(topo_empty.aps.is_empty());
+    assert!(!topo_empty.clients.is_empty());
+    assert!(topo_empty.clients.iter().all(|c| c.band == "wired" && c.ap_id.is_none()));
+
+    // 2. Test POST /api/aps/test proxied over Noise_IK to opnsense-agent
+    let test_req = TestApHttpRequest {
+        ap_id: None,
+        url: format!("http://{root_ap_addr}"),
+        username: "opnos".into(),
+        password: Some("test-ap-secret-1".into()),
+    };
+    let test_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/aps/test")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&test_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(test_resp.status(), StatusCode::OK);
+    let test_res: TestApResult = serde_json::from_slice(
+        &test_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert!(test_res.ok, "expected ok TestApResult, got {:?}", test_res.error);
+    assert_eq!(test_res.model.as_deref(), Some("Example AP Pro"));
+    assert_eq!(test_res.firmware.as_deref(), Some("OpenWrt 25.12.7"));
+    assert_eq!(test_res.client_count, 1);
+
+    // 3. Create both Root AP and Satellite Mesh AP via POST /api/aps
+    let create_root = CreateApRequest {
+        name: "Living Room AP".into(),
+        location: "Living Room".into(),
+        url: format!("http://{root_ap_addr}"),
+        username: "opnos".into(),
+        password: "test-ap-secret-1".into(),
+        uplink_mode: "auto".into(),
+        enabled: true,
+    };
+    let resp_root = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/aps")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&create_root).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_root.status(), StatusCode::CREATED);
+    let root_bytes = resp_root.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        !String::from_utf8_lossy(&root_bytes).contains("test-ap-secret-1"),
+        "API response must never return AP password"
+    );
+    let root_view: AccessPointView = serde_json::from_slice(&root_bytes).unwrap();
+
+    // Verify encrypted password at rest in SQLite
+    let db_rows = state.db.load_openwrt_aps().unwrap();
+    assert_eq!(db_rows.len(), 1);
+    assert!(db_rows[0].password_enc.starts_with("v1:"));
+    assert!(!db_rows[0].password_enc.contains("test-ap-secret-1"));
+
+    let create_sat = CreateApRequest {
+        name: "Bedroom AP".into(),
+        location: "Bedroom".into(),
+        url: format!("http://{sat_ap_addr}"),
+        username: "opnos".into(),
+        password: "test-ap-secret-2".into(),
+        uplink_mode: "auto".into(),
+        enabled: true,
+    };
+    let resp_sat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/aps")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&create_sat).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_sat.status(), StatusCode::CREATED);
+    let sat_view: AccessPointView = serde_json::from_slice(
+        &resp_sat.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    // 4. Wait for Noise_IK SyncApConfigs -> agent poll -> ApTelemetry push back to server
+    let mut both_online = false;
+    for _ in 0..50 {
+        let aps = state.list_aps().await;
+        if aps.len() == 2 && aps.iter().all(|a| a.online) {
+            both_online = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(both_online, "expected both APs to come online via Noise_IK agent polling");
+
+    // 5. Verify GET /api/aps (mesh detection + zero passwords leaked)
+    let list_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/aps").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let list_bytes = list_resp.into_body().collect().await.unwrap().to_bytes();
+    let list_str = String::from_utf8_lossy(&list_bytes);
+    assert!(!list_str.contains("test-ap-secret-1"));
+    assert!(!list_str.contains("test-ap-secret-2"));
+    let list: AccessPointsResponse = serde_json::from_slice(&list_bytes).unwrap();
+    let root_live = list.aps.iter().find(|a| a.id == root_view.id).unwrap();
+    let sat_live = list.aps.iter().find(|a| a.id == sat_view.id).unwrap();
+    assert_eq!(root_live.effective_uplink, "gateway");
+    assert_eq!(sat_live.detected_uplink.as_deref(), Some(format!("ap:{}", root_view.id).as_str()));
+    assert_eq!(sat_live.effective_uplink, format!("ap:{}", root_view.id));
+
+    // 6. Verify PUT /api/aps/:id with blank password keeps stored encrypted password intact
+    let orig_enc = state
+        .db
+        .load_openwrt_aps()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == root_view.id)
+        .unwrap()
+        .password_enc;
+    let update_req = UpdateApRequest {
+        name: "Living Room AP Pro".into(),
+        location: "Main Floor".into(),
+        url: format!("http://{root_ap_addr}"),
+        username: "opnos".into(),
+        password: Some("".into()),
+        uplink_mode: "auto".into(),
+        enabled: true,
+    };
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/aps/{}", root_view.id))
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&update_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let after_enc = state
+        .db
+        .load_openwrt_aps()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == root_view.id)
+        .unwrap()
+        .password_enc;
+    assert_eq!(orig_enc, after_enc, "blank password on PUT must preserve stored ciphertext");
+
+    // 7. Verify GET /api/topology merges OPNsense rates + OpenWrt stations by MAC + mesh hierarchy
+    let topo_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/topology").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let topo: TopologyResponse = serde_json::from_slice(
+        &topo_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(topo.aps.len(), 2);
+    let topo_root = topo.aps.iter().find(|a| a.id == root_view.id).unwrap();
+    let topo_sat = topo.aps.iter().find(|a| a.id == sat_view.id).unwrap();
+    assert_eq!(topo_root.parent_id, "gateway");
+    assert!(!topo_root.is_mesh_backhaul);
+    assert_eq!(topo_sat.parent_id, format!("ap:{}", root_view.id));
+    assert!(topo_sat.is_mesh_backhaul);
+    assert_eq!(topo_sat.mesh_rssi_dbm, Some(-58));
+
+    // Check MAC-merged clients
+    let studio = topo
+        .clients
+        .iter()
+        .find(|c| c.mac == "00:00:5e:00:53:01")
+        .unwrap();
+    assert_eq!(studio.ap_id.as_deref(), Some(root_view.id.as_str()));
+    assert_eq!(studio.band, "5g");
+    assert_eq!(studio.ssid.as_deref(), Some("HomeLab"));
+    assert_eq!(studio.rssi_dbm, Some(-52));
+    assert_eq!(studio.phy_rate_mbps, Some(1200.9));
+
+    let hub = topo
+        .clients
+        .iter()
+        .find(|c| c.mac == "00:00:5e:00:53:08")
+        .unwrap();
+    assert_eq!(hub.ap_id.as_deref(), Some(sat_view.id.as_str()));
+    assert_eq!(hub.band, "2.4g");
+    assert_eq!(hub.network, "IoT");
+    assert_eq!(hub.ssid.as_deref(), Some("HomeLab-IoT"));
+
+    let nas = topo
+        .clients
+        .iter()
+        .find(|c| c.mac == "00:00:5e:00:53:06")
+        .unwrap();
+    assert!(nas.ap_id.is_none());
+    assert_eq!(nas.band, "wired");
+    assert_eq!(nas.network, "NAS");
+
+    // 8. Delete AP via DELETE /api/aps/:id
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/aps/{}", sat_view.id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    assert_eq!(state.list_aps().await.len(), 1);
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(3), agent_task).await;
+    server_task.abort();
+    root_ap_task.abort();
+    sat_ap_task.abort();
+    let _ = std::fs::remove_dir_all(&base);
 }

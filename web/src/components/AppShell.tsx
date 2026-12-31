@@ -9,6 +9,7 @@ import {
   Pause,
   Play,
   Settings,
+  Share2,
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
@@ -16,7 +17,13 @@ import { formatMemGbPair } from "../format";
 import type { HelloPayload, SystemSnapshot, TransportStatus } from "../types";
 import { BrandMark, HalfMoonIcon, StatusDot } from "./ui/Primitives";
 
-export type NavSection = "overview" | "interfaces" | "gateways" | "clients" | "settings";
+export type NavSection =
+  | "overview"
+  | "topology"
+  | "interfaces"
+  | "gateways"
+  | "clients"
+  | "settings";
 
 interface NavItem {
   id: NavSection;
@@ -26,6 +33,7 @@ interface NavItem {
 
 const PRIMARY_NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Overview", icon: Home },
+  { id: "topology", label: "Topology", icon: Share2 },
   { id: "interfaces", label: "Interfaces", icon: Network },
   { id: "gateways", label: "Gateways", icon: Globe },
   { id: "clients", label: "Clients", icon: Laptop },

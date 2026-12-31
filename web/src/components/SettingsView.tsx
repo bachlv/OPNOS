@@ -6,6 +6,7 @@ import {
   Lock,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -20,14 +21,20 @@ import {
   middleEllipsis,
 } from "../format";
 import type {
+  AccessPointView,
   AdoptedAgentInfo,
+  CreateApPayload,
   HelloPayload,
   PendingAgentInfo,
   SettingsTab,
   SystemSnapshot,
+  TestApPayload,
+  TestApResult,
   ThemePreference,
   TransportStatus,
+  UpdateApPayload,
 } from "../types";
+import { AccessPointsSettings } from "./AccessPointsSettings";
 import { SegmentedControl, StatusDot } from "./ui/Primitives";
 
 interface SettingsTabDef {
@@ -45,6 +52,13 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabDef> = [
     shortLabel: "Paired Devices",
     icon: ShieldCheck,
     keywords: "paired devices noise ik agent pubkey key adopt revoke security transport",
+  },
+  {
+    id: "access-points",
+    label: "Access Points",
+    shortLabel: "Access Points",
+    icon: Radio,
+    keywords: "openwrt access points ap wifi ubus mesh radios wireless ssid",
   },
   {
     id: "general",
@@ -65,6 +79,7 @@ interface SettingsViewProps {
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
   transport: TransportStatus | null;
+  aps: AccessPointView[];
   hello: HelloPayload | null;
   system: SystemSnapshot | null;
   agentConnected: boolean;
@@ -77,6 +92,11 @@ interface SettingsViewProps {
   onDismissPendingAgent: (pubkey: string) => Promise<boolean>;
   onRevokeAgent: (pubkey: string) => Promise<{ ok: boolean; error?: string }>;
   onRefreshTransport: () => Promise<void>;
+  onRefreshAps: () => Promise<void>;
+  onCreateAp: (payload: CreateApPayload) => Promise<{ ok: boolean; ap?: AccessPointView; error?: string }>;
+  onUpdateAp: (id: string, payload: UpdateApPayload) => Promise<{ ok: boolean; ap?: AccessPointView; error?: string }>;
+  onDeleteAp: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  onTestAp: (payload: TestApPayload) => Promise<TestApResult>;
 }
 
 function getRuntimeAgentWsUrl(): string {
@@ -91,6 +111,7 @@ export function SettingsView({
   activeTab,
   onSelectTab,
   transport,
+  aps,
   hello,
   system,
   agentConnected,
@@ -103,6 +124,11 @@ export function SettingsView({
   onDismissPendingAgent,
   onRevokeAgent,
   onRefreshTransport,
+  onRefreshAps,
+  onCreateAp,
+  onUpdateAp,
+  onDeleteAp,
+  onTestAp,
 }: SettingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -259,6 +285,7 @@ export function SettingsView({
             const active = activeTab === item.id;
             const showPendingCount =
               item.id === "paired-devices" && pendingAgents.length > 0;
+            const showApCount = item.id === "access-points" && aps.length > 0;
             return (
               <button
                 key={item.id}
@@ -272,6 +299,11 @@ export function SettingsView({
                 {showPendingCount && (
                   <span className="u5-badge u5-mono bg-[var(--u5-blue-soft)] text-[var(--u5-blue)]">
                     {pendingAgents.length}
+                  </span>
+                )}
+                {showApCount && (
+                  <span className="u5-badge u5-mono bg-[var(--u5-subtle)] text-[var(--u5-ink-2)]">
+                    {aps.length}
                   </span>
                 )}
               </button>
@@ -311,7 +343,9 @@ export function SettingsView({
                 count:
                   t.id === "paired-devices" && pendingAgents.length > 0
                     ? pendingAgents.length
-                    : undefined,
+                    : t.id === "access-points" && aps.length > 0
+                      ? aps.length
+                      : undefined,
               }))}
             />
           </div>
@@ -773,8 +807,17 @@ export function SettingsView({
                   )}
                 </section>
               </>
+            ) : activeTab === "access-points" ? (
+              <AccessPointsSettings
+                aps={aps}
+                onRefreshAps={onRefreshAps}
+                onCreateAp={onCreateAp}
+                onUpdateAp={onUpdateAp}
+                onDeleteAp={onDeleteAp}
+                onTestAp={onTestAp}
+              />
             ) : (
-              /* ==================== TAB 2: APPEARANCE & SYSTEM ==================== */
+              /* ==================== TAB 3: APPEARANCE & SYSTEM ==================== */
               <>
                 <section className="u5-m-card flex flex-col gap-3.5 p-4 lg:!rounded-none lg:!border-0 lg:!bg-transparent lg:p-0 lg:!shadow-none">
                   <div className="flex flex-wrap items-center justify-between gap-2">

@@ -136,7 +136,7 @@ export interface ClientHistoryResponse {
 
 export type ClientDetailTab = "overview" | "activity";
 
-export type SettingsTab = "paired-devices" | "general";
+export type SettingsTab = "paired-devices" | "access-points" | "general";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -256,6 +256,139 @@ export interface TransportStatus {
   pending_agents?: PendingAgentInfo[];
 }
 
+export interface ApRadioInfo {
+  ifname: string;
+  radio: string;
+  band: "2.4g" | "5g" | "6g" | "mesh" | string;
+  mode: "ap" | "mesh" | "sta" | string;
+  ssid?: string;
+  mesh_id?: string;
+  bssid?: string;
+  network?: string;
+  channel?: number;
+  frequency_mhz?: number;
+  up: boolean;
+  client_count: number;
+}
+
+export interface AccessPointView {
+  id: string;
+  name: string;
+  location: string;
+  url: string;
+  username: string;
+  uplink_mode: string;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+  online: boolean;
+  hostname?: string;
+  model?: string;
+  firmware?: string;
+  uptime_secs?: number;
+  radios: ApRadioInfo[];
+  client_count: number;
+  effective_uplink: string;
+  detected_uplink?: string;
+  last_poll_ts?: number;
+  last_error?: string;
+}
+
+export interface AccessPointsResponse {
+  aps: AccessPointView[];
+}
+
+export interface CreateApPayload {
+  name: string;
+  location: string;
+  url: string;
+  username: string;
+  password: string;
+  uplink_mode: string;
+  enabled: boolean;
+}
+
+export interface UpdateApPayload {
+  name: string;
+  location: string;
+  url: string;
+  username: string;
+  password?: string;
+  uplink_mode: string;
+  enabled: boolean;
+}
+
+export interface TestApPayload {
+  ap_id?: string;
+  url: string;
+  username: string;
+  password?: string;
+}
+
+export interface TestApResult {
+  ok: boolean;
+  hostname?: string;
+  model?: string;
+  firmware?: string;
+  uptime_secs?: number;
+  radios: ApRadioInfo[];
+  client_count: number;
+  error?: string;
+}
+
+export interface TopologyGateway {
+  hostname: string;
+  model: string;
+  wan_online: boolean;
+  wan_rx_bps: number;
+  wan_tx_bps: number;
+}
+
+export interface TopologyApNode {
+  id: string;
+  name: string;
+  location: string;
+  url: string;
+  online: boolean;
+  model?: string;
+  firmware?: string;
+  uplink_mode: string;
+  parent_id: string;
+  is_mesh_backhaul: boolean;
+  mesh_rssi_dbm?: number;
+  radios: ApRadioInfo[];
+  client_count: number;
+  rx_bps: number;
+  tx_bps: number;
+}
+
+export interface TopologyClientNode {
+  mac: string;
+  ipv4s: string[];
+  hostname?: string;
+  vendor?: string;
+  iface: string;
+  network: string;
+  online: boolean;
+  rx_bps: number;
+  tx_bps: number;
+  active_flows: number;
+  ap_id?: string;
+  ap_name?: string;
+  band: "5g" | "2.4g" | "6g" | "wired" | string;
+  ssid?: string;
+  rssi_dbm?: number;
+  phy_rate_mbps?: number;
+  device_type: "personal" | "media" | "iot" | "server" | "network" | string;
+}
+
+export interface TopologyResponse {
+  ts_unix_ms: number;
+  gateway: TopologyGateway;
+  aps: TopologyApNode[];
+  clients: TopologyClientNode[];
+}
+
 export type LiveFrame =
   | {
       type: "snapshot";
@@ -266,6 +399,8 @@ export type LiveFrame =
       devices_ts_unix_ms: number | null;
       history: HistoryPoint[];
       transport?: TransportStatus | null;
+      aps?: AccessPointView[];
+      topology?: TopologyResponse | null;
     }
   | ({ type: "tick" } & TickPayload)
   | ({ type: "devices" } & DevicesPayload)
@@ -277,4 +412,6 @@ export type LiveFrame =
       connected: boolean;
       hello: HelloPayload | null;
     }
-  | ({ type: "transport_status" } & TransportStatus);
+  | ({ type: "transport_status" } & TransportStatus)
+  | { type: "aps"; aps: AccessPointView[] }
+  | ({ type: "topology" } & TopologyResponse);

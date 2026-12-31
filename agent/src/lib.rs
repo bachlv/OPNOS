@@ -20,11 +20,13 @@ use opnsense_shared::noise::{
     decode_key_b64, pubkey_fingerprint, HandshakeMeta, NoiseInitiatorHandshake, NoiseTransport,
     StaticKeypair, NOISE_PATTERN, WS_CLOSE_PENDING_ADOPTION, WS_REASON_PENDING_ADOPTION,
 };
+use opnsense_shared::ubus::{resolve_ap_uplinks, UbusClient};
 use opnsense_shared::{
-    AgentEnvelope, ClientTrafficPayload, DeviceInfo, DevicesPayload, DnsQueryEvent, GatewayStatus,
+    AgentEnvelope, ApTelemetryPayload, ClientTrafficPayload, DeviceInfo, DevicesPayload,
+    DnsQueryEvent, GatewayStatus, OpenWrtApConfig, ServerEnvelope, TestApResponsePayload,
     TickPayload,
 };
-use tokio::sync::{mpsc, watch, RwLock};
+use tokio::sync::{mpsc, watch, Notify, RwLock};
 use tokio::time::{interval, sleep};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -120,6 +122,24 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         Arc::new(RwLock::new(HashMap::new()));
     let (dns_tx, mut dns_rx) = mpsc::channel::<Vec<DnsQueryEvent>>(64);
 
+    // OpenWrt ubus AP polling state (synced dynamically from opnsense-server over Noise_IK)
+    let ubus_client = Arc::new(UbusClient::new());
+    let ap_configs: Arc<RwLock<Vec<OpenWrtApConfig>>> = Arc::new(RwLock::new(Vec::new()));
+    let ap_sync_notify = Arc::new(Notify::new());
+    let (ap_telemetry_tx, mut ap_telemetry_rx) = mpsc::channel::<ApTelemetryPayload>(16);
+    let (test_ap_tx, mut test_ap_rx) = mpsc::channel::<TestApResponsePayload>(16);
+
+    let ap_poll_handle = {
+        let client = Arc::clone(&ubus_client);
+        let configs = Arc::clone(&ap_configs);
+        let notify = Arc::clone(&ap_sync_notify);
+        let tx = ap_telemetry_tx.clone();
+        let poll_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            run_ap_poll_loop(client, configs, notify, tx, poll_shutdown).await;
+        })
+    };
+
     let unbound_cache_handle = if !config.mock_mode {
         let conf_path = config.unbound_conf_path.clone();
         let hosts_path = config.unbound_host_entries_path.clone();
@@ -191,6 +211,12 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
             &dns_cache,
             &ip_mac_table,
             &mut dns_rx,
+            &ubus_client,
+            &ap_configs,
+            &ap_sync_notify,
+            &mut ap_telemetry_rx,
+            &test_ap_tx,
+            &mut test_ap_rx,
             &mut shutdown,
             &mut backoff,
         )
@@ -242,6 +268,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
     if let Some(handle) = duckdb_handle {
         let _ = handle.await;
     }
+    let _ = ap_poll_handle.await;
     info!("opnsense-agent stopped cleanly");
 }
 
@@ -257,6 +284,12 @@ async fn connect_and_stream(
     dns_cache: &Arc<DnsResolverCache>,
     ip_mac_table: &Arc<RwLock<HashMap<IpAddr, String>>>,
     dns_rx: &mut mpsc::Receiver<Vec<DnsQueryEvent>>,
+    ubus_client: &Arc<UbusClient>,
+    ap_configs: &Arc<RwLock<Vec<OpenWrtApConfig>>>,
+    ap_sync_notify: &Arc<Notify>,
+    ap_telemetry_rx: &mut mpsc::Receiver<ApTelemetryPayload>,
+    test_ap_tx: &mpsc::Sender<TestApResponsePayload>,
+    test_ap_rx: &mut mpsc::Receiver<TestApResponsePayload>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
 ) -> Result<(), StreamError> {
@@ -487,11 +520,41 @@ async fn connect_and_stream(
                         ));
                     }
                     Some(Ok(Message::Binary(ciphertext))) => {
-                        if let Err(err) = transport.decrypt_frame(&ciphertext) {
-                            let _ = ws_tx.send(Message::Close(None)).await;
-                            return Err(StreamError::Transport(format!(
-                                "Noise_IK decrypt error from server: {err}"
-                            )));
+                        match transport.decrypt_frame(&ciphertext) {
+                            Ok(Some(plaintext)) => {
+                                match serde_json::from_slice::<ServerEnvelope>(&plaintext) {
+                                    Ok(ServerEnvelope::SyncApConfigs { aps }) => {
+                                        info!(ap_count = aps.len(), "received encrypted OpenWrt AP config sync from server");
+                                        *ap_configs.write().await = aps;
+                                        ap_sync_notify.notify_one();
+                                    }
+                                    Ok(ServerEnvelope::TestApRequest(req)) => {
+                                        let client = Arc::clone(ubus_client);
+                                        let resp_tx = test_ap_tx.clone();
+                                        tokio::spawn(async move {
+                                            let result = client
+                                                .test_ap(&req.url, &req.username, &req.password)
+                                                .await;
+                                            let _ = resp_tx
+                                                .send(TestApResponsePayload {
+                                                    request_id: req.request_id,
+                                                    result,
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "failed to parse decrypted ServerEnvelope");
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ = ws_tx.send(Message::Close(None)).await;
+                                return Err(StreamError::Transport(format!(
+                                    "Noise_IK decrypt error from server: {err}"
+                                )));
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
@@ -601,6 +664,22 @@ async fn connect_and_stream(
                     .await?;
                 }
             }
+            Some(ap_payload) = ap_telemetry_rx.recv() => {
+                send_encrypted_envelope(
+                    &mut ws_tx,
+                    &mut transport,
+                    &AgentEnvelope::ApTelemetry(ap_payload),
+                )
+                .await?;
+            }
+            Some(test_resp) = test_ap_rx.recv() => {
+                send_encrypted_envelope(
+                    &mut ws_tx,
+                    &mut transport,
+                    &AgentEnvelope::TestApResponse(test_resp),
+                )
+                .await?;
+            }
             _ = mock_dns_timer.tick(), if matches!(backend, CollectorBackend::Mock(_)) => {
                 #[allow(irrefutable_let_patterns)]
                 if let CollectorBackend::Mock(c) = backend {
@@ -662,4 +741,77 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+async fn run_ap_poll_loop(
+    client: Arc<UbusClient>,
+    configs: Arc<RwLock<Vec<OpenWrtApConfig>>>,
+    notify: Arc<Notify>,
+    tx: mpsc::Sender<ApTelemetryPayload>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut ticker = interval(Duration::from_secs(5));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            _ = notify.notified() => {}
+            _ = ticker.tick() => {}
+        }
+
+        if *shutdown.borrow() {
+            break;
+        }
+
+        let active_aps: Vec<OpenWrtApConfig> = configs
+            .read()
+            .await
+            .iter()
+            .filter(|a| a.enabled)
+            .cloned()
+            .collect();
+        if active_aps.is_empty() {
+            continue;
+        }
+
+        // Poll all paired APs concurrently over LAN using keep-alive ubus sessions
+        let mut tasks = Vec::with_capacity(active_aps.len());
+        for ap in &active_aps {
+            let c = Arc::clone(&client);
+            let ap_clone = ap.clone();
+            tasks.push(tokio::spawn(async move { c.poll_ap(&ap_clone).await }));
+        }
+
+        let mut snapshots = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            if let Ok(snap) = task.await {
+                snapshots.push(snap);
+            }
+        }
+
+        // Enrich each snapshot with auto-detected mesh uplink parent
+        let snap_map: HashMap<String, _> = snapshots
+            .iter()
+            .map(|s| (s.ap_id.clone(), s.clone()))
+            .collect();
+        let uplinks = resolve_ap_uplinks(&active_aps, &snap_map);
+        for snap in &mut snapshots {
+            if let Some(u) = uplinks.get(&snap.ap_id) {
+                snap.detected_uplink = Some(u.detected_uplink.clone());
+            }
+        }
+
+        let payload = ApTelemetryPayload {
+            ts_unix_ms: now_unix_ms(),
+            aps: snapshots,
+        };
+        if tx.try_send(payload).is_err() {
+            // Drop stale poll if channel is temporarily full during reconnect
+        }
+    }
 }

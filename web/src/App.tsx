@@ -7,6 +7,7 @@ import { InterfacesView } from "./components/InterfacesView";
 import { N150Defs } from "./components/N150Defs";
 import { OverviewView } from "./components/OverviewView";
 import { SettingsView } from "./components/SettingsView";
+import { TopologyView } from "./components/topology/TopologyView";
 import { useRouter } from "./hooks/useRouter";
 import { useTelemetry } from "./hooks/useTelemetry";
 import type { ClientDetailTab, DeviceInfo, SettingsTab, ThemePreference } from "./types";
@@ -207,7 +208,11 @@ export function App() {
         onTogglePaused={telemetry.togglePaused}
         dark={dark}
         onToggleTheme={() => setThemePref(dark ? "light" : "dark")}
-        fullBleed={route.section === "overview" || route.section === "settings"}
+        fullBleed={
+          route.section === "overview" ||
+          route.section === "topology" ||
+          route.section === "settings"
+        }
       >
         {route.section === "overview" && (
           <OverviewView
@@ -231,6 +236,17 @@ export function App() {
             onOpenDevices={handleOpenClients}
             onSelectDevice={handleSelectClient}
             onOpenSettings={() => handleSelectSettingsTab("paired-devices")}
+          />
+        )}
+
+        {route.section === "topology" && (
+          <TopologyView
+            topology={telemetry.topology}
+            devices={telemetry.devices}
+            paused={telemetry.paused}
+            onRefreshTopology={telemetry.refreshTopology}
+            onSelectDevice={handleSelectClient}
+            onOpenApSettings={() => handleSelectSettingsTab("access-points")}
           />
         )}
 
@@ -280,6 +296,7 @@ export function App() {
             activeTab={route.settingsTab ?? "paired-devices"}
             onSelectTab={handleSelectSettingsTab}
             transport={telemetry.transport}
+            aps={telemetry.aps}
             hello={telemetry.hello}
             system={telemetry.latestTick?.system ?? null}
             agentConnected={telemetry.agentConnected}
@@ -292,6 +309,11 @@ export function App() {
             onDismissPendingAgent={telemetry.dismissPendingAgent}
             onRevokeAgent={telemetry.revokeAgent}
             onRefreshTransport={telemetry.refreshTransport}
+            onRefreshAps={telemetry.refreshAps}
+            onCreateAp={telemetry.createAp}
+            onUpdateAp={telemetry.updateAp}
+            onDeleteAp={telemetry.deleteAp}
+            onTestAp={telemetry.testAp}
           />
         )}
       </AppShell>

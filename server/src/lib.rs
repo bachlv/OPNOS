@@ -11,7 +11,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use opnsense_shared::noise::{
@@ -19,12 +19,13 @@ use opnsense_shared::noise::{
     WS_REASON_PENDING_ADOPTION,
 };
 use opnsense_shared::{
-    AdoptAgentRequest, AgentEnvelope, AllFlowsResponse, ClientDnsResponse, ClientFlowsResponse,
-    ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse, RevokeAgentRequest,
-    StatusResponse, TransportStatus,
+    AccessPointsResponse, AdoptAgentRequest, AgentEnvelope, AllFlowsResponse, ClientDnsResponse,
+    ClientFlowsResponse, ClientHistoryResponse, CreateApRequest, DevicesResponse, HealthResponse,
+    HistoryResponse, RevokeAgentRequest, ServerEnvelope, StatusResponse, TestApHttpRequest,
+    TopologyResponse, TransportStatus, UpdateApRequest,
 };
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{info, warn};
@@ -118,6 +119,13 @@ pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
         .route("/api/devices/:mac/flows", get(device_flows_handler))
         .route("/api/devices/:mac/dns", get(device_dns_handler))
         .route("/api/flows", get(all_flows_handler))
+        .route("/api/aps", get(list_aps_handler).post(create_ap_handler))
+        .route("/api/aps/test", post(test_ap_handler))
+        .route(
+            "/api/aps/:id",
+            put(update_ap_handler).delete(delete_ap_handler),
+        )
+        .route("/api/topology", get(topology_handler))
         .with_state(state)
         .layer(CorsLayer::permissive());
 
@@ -296,8 +304,9 @@ async fn handle_agent_socket(
     }
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<ServerEnvelope>(64);
     state
-        .mark_agent_connected_noise(conn_id, agent_pubkey_b64.clone(), &meta, cancel_tx)
+        .mark_agent_connected_noise(conn_id, agent_pubkey_b64.clone(), &meta, cancel_tx, cmd_tx)
         .await;
     info!(
         conn_id,
@@ -307,7 +316,26 @@ async fn handle_agent_socket(
         "agent Noise_IK handshake complete; encrypted transport active"
     );
 
-    // --- Phase 4: Encrypted Chunked Binary Transport Loop ---
+    // Push active OpenWrt AP configs immediately over encrypted Noise_IK channel when configured
+    {
+        let active_aps = state.active_ap_configs_for_agent().await;
+        if !active_aps.is_empty() {
+            if let Ok(plain) =
+                serde_json::to_vec(&ServerEnvelope::SyncApConfigs { aps: active_aps })
+            {
+                if let Ok(frames) = transport.encrypt_message(&plain) {
+                    for frame in frames {
+                        if tx.send(Message::Binary(frame)).await.is_err() {
+                            state.mark_agent_disconnected(conn_id).await;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Phase 4: Encrypted Bidirectional Chunked Binary Transport Loop ---
     loop {
         tokio::select! {
             changed = cancel_rx.changed() => {
@@ -315,6 +343,31 @@ async fn handle_agent_socket(
                     info!(conn_id, agent_fingerprint = %agent_fp, "closing agent session (revoked or superseded)");
                     close_with_reason(&mut tx, 4401, "session_closed").await;
                     break;
+                }
+            }
+            Some(cmd) = cmd_rx.recv() => {
+                match serde_json::to_vec(&cmd) {
+                    Ok(plaintext) => match transport.encrypt_message(&plaintext) {
+                        Ok(frames) => {
+                            let mut failed = false;
+                            for frame in frames {
+                                if tx.send(Message::Binary(frame)).await.is_err() {
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            warn!(conn_id, error = %err, "failed to encrypt ServerEnvelope");
+                            break;
+                        }
+                    },
+                    Err(err) => {
+                        warn!(conn_id, error = %err, "failed to serialize ServerEnvelope");
+                    }
                 }
             }
             incoming = rx.next() => {
@@ -348,6 +401,12 @@ async fn handle_agent_socket(
                                     }
                                     Ok(AgentEnvelope::DnsEvents { events }) => {
                                         state.handle_dns_events(events).await;
+                                    }
+                                    Ok(AgentEnvelope::ApTelemetry(ap_telemetry)) => {
+                                        state.handle_ap_telemetry(ap_telemetry).await;
+                                    }
+                                    Ok(AgentEnvelope::TestApResponse(resp)) => {
+                                        state.handle_test_ap_response(resp).await;
                                     }
                                     Err(err) => {
                                         warn!(conn_id, error = %err, "failed to parse decrypted AgentEnvelope");
@@ -596,4 +655,80 @@ async fn device_dns_handler(
 async fn all_flows_handler(State(state): State<Arc<AppState>>) -> Json<AllFlowsResponse> {
     let flows = state.get_all_flows().await;
     Json(AllFlowsResponse { flows })
+}
+
+async fn list_aps_handler(State(state): State<Arc<AppState>>) -> Json<AccessPointsResponse> {
+    let aps = state.list_aps().await;
+    Json(AccessPointsResponse { aps })
+}
+
+async fn create_ap_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateApRequest>,
+) -> impl IntoResponse {
+    match state.create_ap(req).await {
+        Ok(ap) => (StatusCode::CREATED, Json(ap)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn update_ap_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateApRequest>,
+) -> impl IntoResponse {
+    match state.update_ap(&id, req).await {
+        Ok(Some(ap)) => (StatusCode::OK, Json(ap)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "access point not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_ap_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.delete_ap(&id).await {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "deleted": true }))).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "access point not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn test_ap_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TestApHttpRequest>,
+) -> impl IntoResponse {
+    match state.test_ap(req).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn topology_handler(State(state): State<Arc<AppState>>) -> Json<TopologyResponse> {
+    Json(state.build_topology().await)
 }

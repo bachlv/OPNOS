@@ -13,6 +13,7 @@ export interface AppRoute {
 
 const SECTION_PATHS: Record<NavSection, string> = {
   overview: "/",
+  topology: "/topology",
   interfaces: "/interfaces",
   gateways: "/gateways",
   clients: "/clients",
@@ -21,6 +22,7 @@ const SECTION_PATHS: Record<NavSection, string> = {
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: "Overview — OPNsense OS",
+  topology: "Topology — OPNsense OS",
   interfaces: "Interfaces — OPNsense OS",
   gateways: "Gateways — OPNsense OS",
   clients: "Clients — OPNsense OS",
@@ -31,6 +33,8 @@ function parseSettingsTab(raw?: string): { tab: SettingsTab; canonicalize: boole
   switch (raw) {
     case "paired-devices":
       return { tab: "paired-devices", canonicalize: false };
+    case "access-points":
+      return { tab: "access-points", canonicalize: false };
     case "general":
       return { tab: "general", canonicalize: false };
     default:
@@ -56,6 +60,8 @@ function parseLocation(loc: Location): {
   switch (rawPath) {
     case "/":
       return { route: { section: "overview", mac }, unknownPath: false, canonicalize: false };
+    case "/topology":
+      return { route: { section: "topology" }, unknownPath: false, canonicalize: false };
     case "/interfaces":
       return { route: { section: "interfaces", iface }, unknownPath: false, canonicalize: false };
     case "/gateways":

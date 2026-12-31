@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AccessPointView,
+  AccessPointsResponse,
   ActiveConnection,
   ClientTrafficLivePayload,
+  CreateApPayload,
   DeviceInfo,
   DnsQueryEvent,
   HelloPayload,
@@ -9,8 +12,12 @@ import type {
   HistoryRange,
   HistoryResponse,
   LiveFrame,
+  TestApPayload,
+  TestApResult,
   TickPayload,
+  TopologyResponse,
   TransportStatus,
+  UpdateApPayload,
 } from "../types";
 
 const SPARKLINE_MAX = 30;
@@ -50,6 +57,88 @@ function mergeClientTraffic(
   });
 }
 
+function mergeTopologyClientTraffic(
+  topo: TopologyResponse | null,
+  frame: ClientTrafficLivePayload,
+): TopologyResponse | null {
+  if (!topo) return topo;
+  const byMac = new Map(frame.clients.map((c) => [c.mac.toLowerCase(), c]));
+  const updatedClients = topo.clients.map((c) => {
+    const hit = byMac.get(c.mac.toLowerCase());
+    return {
+      ...c,
+      rx_bps: hit ? hit.rx_bps : 0,
+      tx_bps: hit ? hit.tx_bps : 0,
+      active_flows: hit ? hit.active_flows : 0,
+    };
+  });
+
+  // Recompute AP subtree rates (direct + downstream mesh APs)
+  const direct = new Map<string, { rx: number; tx: number }>();
+  for (const c of updatedClients) {
+    if (!c.ap_id) continue;
+    const cur = direct.get(c.ap_id) ?? { rx: 0, tx: 0 };
+    cur.rx += c.rx_bps;
+    cur.tx += c.tx_bps;
+    direct.set(c.ap_id, cur);
+  }
+  const apById = new Map(topo.aps.map((a) => [a.id, a]));
+  const subtree = new Map<string, { rx: number; tx: number }>();
+  for (const a of topo.aps) {
+    const d = direct.get(a.id) ?? { rx: 0, tx: 0 };
+    subtree.set(a.id, { rx: d.rx, tx: d.tx });
+  }
+  for (const a of topo.aps) {
+    const d = direct.get(a.id);
+    if (!d || (d.rx === 0 && d.tx === 0)) continue;
+    let cur = a;
+    let hops = 0;
+    while (hops < topo.aps.length && cur.parent_id.startsWith("ap:")) {
+      hops++;
+      const pid = cur.parent_id.slice(3);
+      const pAcc = subtree.get(pid);
+      if (pAcc) {
+        pAcc.rx += d.rx;
+        pAcc.tx += d.tx;
+      }
+      const next = apById.get(pid);
+      if (!next) break;
+      cur = next;
+    }
+  }
+
+  return {
+    ...topo,
+    ts_unix_ms: frame.ts_unix_ms,
+    aps: topo.aps.map((a) => {
+      const totals = subtree.get(a.id) ?? { rx: 0, tx: 0 };
+      return { ...a, rx_bps: totals.rx, tx_bps: totals.tx };
+    }),
+    clients: updatedClients,
+  };
+}
+
+function mergeTopologyTick(
+  topo: TopologyResponse | null,
+  tick: TickPayload,
+): TopologyResponse | null {
+  if (!topo) return topo;
+  const wan =
+    tick.interfaces.find(
+      (i) => i.label.toUpperCase() === "WAN" || i.iface === "pppoe0",
+    ) ?? tick.interfaces[0];
+  if (!wan) return topo;
+  return {
+    ...topo,
+    gateway: {
+      ...topo.gateway,
+      wan_online: wan.link_up,
+      wan_rx_bps: wan.rx_bps,
+      wan_tx_bps: wan.tx_bps,
+    },
+  };
+}
+
 export interface TelemetryState {
   wsConnected: boolean;
   agentConnected: boolean;
@@ -58,10 +147,18 @@ export interface TelemetryState {
   hello: HelloPayload | null;
   latestTick: TickPayload | null;
   transport: TransportStatus | null;
+  aps: AccessPointView[];
+  topology: TopologyResponse | null;
   adoptAgent: (pubkey: string, hostname?: string) => Promise<boolean>;
   dismissPendingAgent: (pubkey: string) => Promise<boolean>;
   revokeAgent: (pubkey: string) => Promise<{ ok: boolean; error?: string }>;
   refreshTransport: () => Promise<void>;
+  refreshAps: () => Promise<void>;
+  refreshTopology: () => Promise<void>;
+  createAp: (payload: CreateApPayload) => Promise<{ ok: boolean; ap?: AccessPointView; error?: string }>;
+  updateAp: (id: string, payload: UpdateApPayload) => Promise<{ ok: boolean; ap?: AccessPointView; error?: string }>;
+  deleteAp: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  testAp: (payload: TestApPayload) => Promise<TestApResult>;
   devices: DeviceInfo[];
   devicesTsMs: number | null;
   /** Always-live 2m rolling buffer updated on every WebSocket tick */
@@ -114,6 +211,8 @@ export function useTelemetry(): TelemetryState {
   const [hello, setHello] = useState<HelloPayload | null>(null);
   const [latestTick, setLatestTick] = useState<TickPayload | null>(null);
   const [transport, setTransport] = useState<TransportStatus | null>(null);
+  const [aps, setAps] = useState<AccessPointView[]>([]);
+  const [topology, setTopology] = useState<TopologyResponse | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [devicesTsMs, setDevicesTsMs] = useState<number | null>(null);
   const [liveHistory, setLiveHistory] = useState<HistoryPoint[]>([]);
@@ -135,6 +234,7 @@ export function useTelemetry(): TelemetryState {
   const bufferedTickRef = useRef<TickPayload | null>(null);
   const bufferedLiveHistoryRef = useRef<HistoryPoint[] | null>(null);
   const bufferedDevicesRef = useRef<{ devices: DeviceInfo[]; ts: number } | null>(null);
+  const bufferedTopologyRef = useRef<TopologyResponse | null>(null);
 
   // Live subscriber registries for ClientLivePanel (avoids re-rendering unrelated views)
   const flowListenersRef = useRef<Set<(flows: ActiveConnection[]) => void>>(new Set());
@@ -230,6 +330,148 @@ export function useTelemetry(): TelemetryState {
     }
   }, []);
 
+  const refreshAps = useCallback(async () => {
+    try {
+      const res = await fetch("/api/aps");
+      if (!res.ok) return;
+      const data: AccessPointsResponse = await res.json();
+      setAps(data.aps ?? []);
+    } catch {
+      // ignore transient network failure
+    }
+  }, []);
+
+  const refreshTopology = useCallback(async () => {
+    try {
+      const res = await fetch("/api/topology");
+      if (!res.ok) return;
+      const data: TopologyResponse = await res.json();
+      bufferedTopologyRef.current = data;
+      if (!pausedRef.current) {
+        setTopology(data);
+      }
+    } catch {
+      // ignore transient network failure
+    }
+  }, []);
+
+  const createAp = useCallback(
+    async (payload: CreateApPayload) => {
+      try {
+        const res = await fetch("/api/aps", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          let message = `Failed to save AP (${res.status})`;
+          try {
+            const errBody = await res.json();
+            if (typeof errBody?.error === "string" && errBody.error.trim()) {
+              message = errBody.error;
+            }
+          } catch {
+            // ignore
+          }
+          return { ok: false, error: message };
+        }
+        const ap: AccessPointView = await res.json();
+        await refreshAps();
+        return { ok: true, ap };
+      } catch {
+        return { ok: false, error: "Network error while creating access point" };
+      }
+    },
+    [refreshAps],
+  );
+
+  const updateAp = useCallback(
+    async (id: string, payload: UpdateApPayload) => {
+      try {
+        const res = await fetch(`/api/aps/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          let message = `Failed to update AP (${res.status})`;
+          try {
+            const errBody = await res.json();
+            if (typeof errBody?.error === "string" && errBody.error.trim()) {
+              message = errBody.error;
+            }
+          } catch {
+            // ignore
+          }
+          return { ok: false, error: message };
+        }
+        const ap: AccessPointView = await res.json();
+        await refreshAps();
+        return { ok: true, ap };
+      } catch {
+        return { ok: false, error: "Network error while updating access point" };
+      }
+    },
+    [refreshAps],
+  );
+
+  const deleteAp = useCallback(
+    async (id: string) => {
+      try {
+        const res = await fetch(`/api/aps/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          let message = `Failed to remove AP (${res.status})`;
+          try {
+            const errBody = await res.json();
+            if (typeof errBody?.error === "string" && errBody.error.trim()) {
+              message = errBody.error;
+            }
+          } catch {
+            // ignore
+          }
+          return { ok: false, error: message };
+        }
+        await refreshAps();
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "Network error while removing access point" };
+      }
+    },
+    [refreshAps],
+  );
+
+  const testAp = useCallback(async (payload: TestApPayload): Promise<TestApResult> => {
+    try {
+      const res = await fetch("/api/aps/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        let message = `Connection test failed (${res.status})`;
+        try {
+          const errBody = await res.json();
+          if (typeof errBody?.error === "string" && errBody.error.trim()) {
+            message = errBody.error;
+          }
+        } catch {
+          // ignore
+        }
+        return { ok: false, radios: [], client_count: 0, error: message };
+      }
+      return (await res.json()) as TestApResult;
+    } catch {
+      return {
+        ok: false,
+        radios: [],
+        client_count: 0,
+        error: "Network error while testing ubus connection",
+      };
+    }
+  }, []);
+
   const fetchHistory = useCallback(async (targetRange: HistoryRange) => {
     setHistoryLoading(true);
     try {
@@ -291,6 +533,9 @@ export function useTelemetry(): TelemetryState {
           setDevices(bufferedDevicesRef.current.devices);
           setDevicesTsMs(bufferedDevicesRef.current.ts);
         }
+        if (bufferedTopologyRef.current) {
+          setTopology(bufferedTopologyRef.current);
+        }
         if (rangeRef.current !== "2m") {
           void fetchHistory(rangeRef.current);
         }
@@ -339,6 +584,12 @@ export function useTelemetry(): TelemetryState {
               if (frame.transport !== undefined) {
                 setTransport(frame.transport ?? null);
               }
+              if (frame.aps !== undefined) {
+                setAps(frame.aps);
+              }
+              if (frame.topology !== undefined && frame.topology !== null) {
+                bufferedTopologyRef.current = frame.topology;
+              }
               bufferedTickRef.current = frame.latest_tick;
               bufferedLiveHistoryRef.current = frame.history;
               if (frame.devices_ts_unix_ms !== null) {
@@ -352,6 +603,9 @@ export function useTelemetry(): TelemetryState {
                 setDevices(frame.devices);
                 setDevicesTsMs(frame.devices_ts_unix_ms);
                 setLiveHistory(frame.history);
+                if (bufferedTopologyRef.current) {
+                  setTopology(bufferedTopologyRef.current);
+                }
               }
               if (rangeRef.current !== "2m") {
                 void fetchHistory(rangeRef.current);
@@ -365,9 +619,18 @@ export function useTelemetry(): TelemetryState {
                 bufferedLiveHistoryRef.current ?? [],
                 pt,
               );
+              if (bufferedTopologyRef.current) {
+                bufferedTopologyRef.current = mergeTopologyTick(
+                  bufferedTopologyRef.current,
+                  frame,
+                );
+              }
               if (!pausedRef.current) {
                 setLatestTick(frame);
                 setLiveHistory(bufferedLiveHistoryRef.current);
+                if (bufferedTopologyRef.current) {
+                  setTopology(bufferedTopologyRef.current);
+                }
               }
               break;
             }
@@ -394,6 +657,15 @@ export function useTelemetry(): TelemetryState {
                 }
               } else if (!pausedRef.current) {
                 setDevices((prev) => mergeClientTraffic(prev, frame));
+              }
+              if (bufferedTopologyRef.current) {
+                bufferedTopologyRef.current = mergeTopologyClientTraffic(
+                  bufferedTopologyRef.current,
+                  frame,
+                );
+                if (!pausedRef.current) {
+                  setTopology(bufferedTopologyRef.current);
+                }
               }
               break;
             }
@@ -424,6 +696,20 @@ export function useTelemetry(): TelemetryState {
                 adopted_agents: frame.adopted_agents,
                 pending_agents: frame.pending_agents,
               });
+              break;
+            case "aps":
+              setAps(frame.aps);
+              break;
+            case "topology":
+              bufferedTopologyRef.current = {
+                ts_unix_ms: frame.ts_unix_ms,
+                gateway: frame.gateway,
+                aps: frame.aps,
+                clients: frame.clients,
+              };
+              if (!pausedRef.current) {
+                setTopology(bufferedTopologyRef.current);
+              }
               break;
           }
         } catch {
@@ -464,10 +750,18 @@ export function useTelemetry(): TelemetryState {
     hello,
     latestTick,
     transport,
+    aps,
+    topology,
     adoptAgent,
     dismissPendingAgent,
     revokeAgent,
     refreshTransport,
+    refreshAps,
+    refreshTopology,
+    createAp,
+    updateAp,
+    deleteAp,
+    testAp,
     devices,
     devicesTsMs,
     liveHistory,

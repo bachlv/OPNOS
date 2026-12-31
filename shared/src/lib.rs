@@ -1,5 +1,8 @@
+pub mod crypto;
 pub mod noise;
+pub mod ubus;
 
+use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// Top-level WebSocket message sent from `opnsense-agent` to `opnsense-server`.
@@ -12,6 +15,19 @@ pub enum AgentEnvelope {
     ClientTraffic(ClientTrafficPayload),
     ClientFlows { flows: Vec<ActiveConnection> },
     DnsEvents { events: Vec<DnsQueryEvent> },
+    ApTelemetry(ApTelemetryPayload),
+    TestApResponse(TestApResponsePayload),
+}
+
+/// Top-level WebSocket message sent from `opnsense-server` down to `opnsense-agent`
+/// over the encrypted Noise_IK transport.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEnvelope {
+    SyncApConfigs {
+        aps: Vec<OpenWrtApConfig>,
+    },
+    TestApRequest(TestApRpcRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -351,6 +367,355 @@ pub struct RevokeAgentRequest {
     pub pubkey: String,
 }
 
+// --- OpenWrt ubus Access Point & Topology Types ---
+
+/// Full AP configuration pushed from `opnsense-server` to `opnsense-agent` over Noise_IK.
+/// Custom `Debug` omits password material so secrets never leak to logs.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenWrtApConfig {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    /// `"auto"` | `"gateway"` | `"ap:<id>"`
+    pub uplink_mode: String,
+    pub enabled: bool,
+}
+
+impl fmt::Debug for OpenWrtApConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenWrtApConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("location", &self.location)
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("uplink_mode", &self.uplink_mode)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TestApRpcRequest {
+    pub request_id: String,
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for TestApRpcRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestApRpcRequest")
+            .field("request_id", &self.request_id)
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApRadioInfo {
+    pub ifname: String,
+    pub radio: String,
+    /// `"2.4g"` | `"5g"` | `"6g"` | `"mesh"`
+    pub band: String,
+    /// `"ap"` | `"mesh"` | `"sta"`
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_mhz: Option<u32>,
+    pub up: bool,
+    pub client_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApStationInfo {
+    pub mac: String,
+    pub ifname: String,
+    /// `"5g"` | `"2.4g"` | `"6g"`
+    pub band: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_rate_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_rate_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApMeshPeerInfo {
+    pub mac: String,
+    pub ifname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_rate_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_rate_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApTelemetrySnapshot {
+    pub ap_id: String,
+    pub online: bool,
+    pub polled_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_1m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_used_pct: Option<f64>,
+    /// Whether any physical wired Ethernet port on the AP has link carrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_wired_uplink: Option<bool>,
+    /// All local MAC addresses (BSSIDs, mesh MACs, bridge/ethernet MACs) observed on this AP.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_macs: Vec<String>,
+    #[serde(default)]
+    pub radios: Vec<ApRadioInfo>,
+    #[serde(default)]
+    pub mesh_peers: Vec<ApMeshPeerInfo>,
+    #[serde(default)]
+    pub stations: Vec<ApStationInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_uplink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ApTelemetryPayload {
+    pub ts_unix_ms: i64,
+    pub aps: Vec<ApTelemetrySnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TestApResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+    #[serde(default)]
+    pub radios: Vec<ApRadioInfo>,
+    pub client_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TestApResponsePayload {
+    pub request_id: String,
+    pub result: TestApResult,
+}
+
+/// Public REST view of a paired OpenWrt AP (NEVER includes credentials).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessPointView {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub url: String,
+    pub username: String,
+    pub uplink_mode: String,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+    #[serde(default)]
+    pub radios: Vec<ApRadioInfo>,
+    pub client_count: u32,
+    /// Effective uplink (`"gateway"` or `"ap:<id>"`).
+    pub effective_uplink: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_uplink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessPointsResponse {
+    pub aps: Vec<AccessPointView>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreateApRequest {
+    pub name: String,
+    #[serde(default)]
+    pub location: String,
+    pub url: String,
+    #[serde(default = "default_ubus_username")]
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_uplink_mode")]
+    pub uplink_mode: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateApRequest {
+    pub name: String,
+    #[serde(default)]
+    pub location: String,
+    pub url: String,
+    #[serde(default = "default_ubus_username")]
+    pub username: String,
+    /// Blank or omitted keeps the existing encrypted password.
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default = "default_uplink_mode")]
+    pub uplink_mode: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TestApHttpRequest {
+    /// Optional existing AP id so editing an AP can test without re-typing password.
+    #[serde(default)]
+    pub ap_id: Option<String>,
+    pub url: String,
+    #[serde(default = "default_ubus_username")]
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+fn default_ubus_username() -> String {
+    "opnos".to_string()
+}
+
+fn default_uplink_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TopologyGateway {
+    pub hostname: String,
+    pub model: String,
+    pub wan_online: bool,
+    /// WAN download throughput in bits/sec.
+    pub wan_rx_bps: u64,
+    /// WAN upload throughput in bits/sec.
+    pub wan_tx_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TopologyApNode {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub url: String,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    pub uplink_mode: String,
+    /// Effective parent: `"gateway"` or `"ap:<id>"`.
+    pub parent_id: String,
+    pub is_mesh_backhaul: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_rssi_dbm: Option<i32>,
+    #[serde(default)]
+    pub radios: Vec<ApRadioInfo>,
+    pub client_count: u32,
+    /// Aggregated download rate in bytes/sec (direct clients + downstream mesh AP clients).
+    pub rx_bps: f64,
+    /// Aggregated upload rate in bytes/sec (direct clients + downstream mesh AP clients).
+    pub tx_bps: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TopologyClientNode {
+    pub mac: String,
+    pub ipv4s: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    pub iface: String,
+    /// Network VLAN / interface label (e.g. `LAN`, `IoT`, `NAS`, `PRXMX`).
+    pub network: String,
+    pub online: bool,
+    /// Client download rate in bytes/sec.
+    pub rx_bps: f64,
+    /// Client upload rate in bytes/sec.
+    pub tx_bps: f64,
+    pub active_flows: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ap_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ap_name: Option<String>,
+    /// `"5g"` | `"2.4g"` | `"6g"` | `"wired"`
+    pub band: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_dbm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phy_rate_mbps: Option<f64>,
+    /// Inferred category: `"personal"` | `"media"` | `"iot"` | `"server"` | `"network"`
+    pub device_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TopologyResponse {
+    pub ts_unix_ms: i64,
+    pub gateway: TopologyGateway,
+    pub aps: Vec<TopologyApNode>,
+    pub clients: Vec<TopologyClientNode>,
+}
+
 // --- REST & Browser Live WS Types ---
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -458,6 +823,10 @@ pub enum LiveFrame {
         history: Vec<HistoryPoint>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transport: Option<TransportStatus>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        aps: Vec<AccessPointView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topology: Option<TopologyResponse>,
     },
     Tick(TickPayload),
     Devices(DevicesPayload),
@@ -473,6 +842,10 @@ pub enum LiveFrame {
         hello: Option<HelloPayload>,
     },
     TransportStatus(TransportStatus),
+    Aps {
+        aps: Vec<AccessPointView>,
+    },
+    Topology(TopologyResponse),
 }
 
 #[cfg(test)]

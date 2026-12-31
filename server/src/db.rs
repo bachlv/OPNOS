@@ -28,6 +28,20 @@ pub struct AdoptedAgentRow {
     pub adopted_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWrtApRow {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub url: String,
+    pub username: String,
+    pub password_enc: String,
+    pub uplink_mode: String,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -86,6 +100,19 @@ impl Database {
                  hostname TEXT,
                  agent_version TEXT,
                  adopted_at_ms INTEGER NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS openwrt_aps (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 location TEXT NOT NULL DEFAULT '',
+                 url TEXT NOT NULL,
+                 username TEXT NOT NULL,
+                 password_enc TEXT NOT NULL,
+                 uplink_mode TEXT NOT NULL DEFAULT 'auto',
+                 enabled INTEGER NOT NULL DEFAULT 1,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )?;
 
@@ -364,6 +391,83 @@ impl Database {
     pub fn delete_adopted_agent(&self, pubkey: &str) -> Result<bool, rusqlite::Error> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let deleted = conn.execute("DELETE FROM adopted_agents WHERE pubkey = ?1", params![pubkey])?;
+        Ok(deleted > 0)
+    }
+
+    pub fn load_openwrt_aps(&self) -> Result<Vec<OpenWrtApRow>, rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, location, url, username, password_enc, uplink_mode, enabled, created_at, updated_at
+             FROM openwrt_aps
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(OpenWrtApRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                location: row.get(2)?,
+                url: row.get(3)?,
+                username: row.get(4)?,
+                password_enc: row.get(5)?,
+                uplink_mode: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? != 0,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn insert_openwrt_ap(&self, row: &OpenWrtApRow) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO openwrt_aps (id, name, location, url, username, password_enc, uplink_mode, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                row.id,
+                row.name,
+                row.location,
+                row.url,
+                row.username,
+                row.password_enc,
+                row.uplink_mode,
+                if row.enabled { 1i64 } else { 0i64 },
+                row.created_at,
+                row.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_openwrt_ap(&self, row: &OpenWrtApRow) -> Result<bool, rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let updated = conn.execute(
+            "UPDATE openwrt_aps
+             SET name = ?2, location = ?3, url = ?4, username = ?5, password_enc = ?6,
+                 uplink_mode = ?7, enabled = ?8, updated_at = ?9
+             WHERE id = ?1",
+            params![
+                row.id,
+                row.name,
+                row.location,
+                row.url,
+                row.username,
+                row.password_enc,
+                row.uplink_mode,
+                if row.enabled { 1i64 } else { 0i64 },
+                row.updated_at,
+            ],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn delete_openwrt_ap(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let deleted = conn.execute("DELETE FROM openwrt_aps WHERE id = ?1", params![id])?;
         Ok(deleted > 0)
     }
 }

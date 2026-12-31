@@ -2,21 +2,29 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
 use opnsense_shared::noise::{
     decode_key_b64, encode_key_b64, pubkey_fingerprint, HandshakeMeta, StaticKeypair,
     NOISE_PATTERN,
 };
-use opnsense_shared::{
-    ActiveConnection, AdoptedAgentInfo, ClientHistoryPoint, ClientHistoryResponse,
-    ClientTrafficLiveEntry, ClientTrafficLivePayload, ClientTrafficPayload, DeviceInfo,
-    DeviceStatus, DevicesPayload, DnsQueryEvent, GatewayHistoryPoint, HelloPayload, HistoryPoint,
-    InterfaceHistoryPoint, LiveFrame, PendingAgentInfo, TickPayload, TransportStatus,
+use opnsense_shared::ubus::{
+    extract_url_host, normalize_ubus_url, resolve_ap_uplinks, UbusClient,
 };
-use tokio::sync::{broadcast, watch, Mutex, RwLock};
+use opnsense_shared::{
+    AccessPointView, ActiveConnection, AdoptedAgentInfo, ApStationInfo, ApTelemetryPayload,
+    ApTelemetrySnapshot, ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry,
+    ClientTrafficLivePayload, ClientTrafficPayload, CreateApRequest, DeviceInfo, DeviceStatus,
+    DevicesPayload, DnsQueryEvent, GatewayHistoryPoint, HelloPayload, HistoryPoint,
+    InterfaceHistoryPoint, LiveFrame, OpenWrtApConfig, PendingAgentInfo, ServerEnvelope,
+    TestApHttpRequest, TestApResponsePayload, TestApResult, TestApRpcRequest, TickPayload,
+    TopologyApNode, TopologyClientNode, TopologyGateway, TopologyResponse, TransportStatus,
+    UpdateApRequest,
+};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, RwLock};
 
-use crate::db::{AdoptedAgentRow, ClientTrafficRollupRow, Database};
+use crate::db::{AdoptedAgentRow, ClientTrafficRollupRow, Database, OpenWrtApRow};
 
 pub const RING_CAPACITY: usize = 3600;
 pub const SPARKLINE_CAPACITY: usize = 30;
@@ -132,9 +140,14 @@ pub struct InnerState {
     pub active_conn_id: u64,
     pub active_agent_pubkey: Option<String>,
     pub active_agent_cancel: Option<watch::Sender<bool>>,
+    pub active_agent_cmd_tx: Option<mpsc::Sender<ServerEnvelope>>,
+    pub pending_test_ap: HashMap<String, oneshot::Sender<TestApResult>>,
     pub adopted_agents: BTreeMap<String, AdoptedAgentRecord>,
     pub env_agent_meta: HashMap<String, (Option<String>, Option<String>, i64)>,
     pub pending_agents: BTreeMap<String, PendingAgentInfo>,
+    pub openwrt_aps: Vec<OpenWrtApRow>,
+    /// Live AP telemetry, radios, mesh peers, and stations strictly in RAM (zero per-poll DB writes).
+    pub ap_telemetry: HashMap<String, ApTelemetrySnapshot>,
     pub hello: Option<HelloPayload>,
     pub latest_tick: Option<TickPayload>,
     pub last_tick_received_ms: Option<i64>,
@@ -165,10 +178,12 @@ pub struct AppState {
     pub server_keypair: StaticKeypair,
     pub env_allowed_pubkeys: HashSet<String>,
     pub db: Database,
+    pub ubus_client: UbusClient,
     pub inner: RwLock<InnerState>,
     pub live_tx: broadcast::Sender<LiveFrame>,
     conn_counter: AtomicU64,
     dns_seq: AtomicU64,
+    rpc_seq: AtomicU64,
     flush_lock: Mutex<()>,
 }
 
@@ -201,6 +216,10 @@ impl AppState {
                     },
                 );
             }
+        }
+
+        if let Ok(ap_rows) = db.load_openwrt_aps() {
+            inner.openwrt_aps = ap_rows;
         }
 
         let mut env_set = HashSet::new();
@@ -248,10 +267,12 @@ impl AppState {
             server_keypair,
             env_allowed_pubkeys: env_set,
             db,
+            ubus_client: UbusClient::new(),
             inner: RwLock::new(inner),
             live_tx,
             conn_counter: AtomicU64::new(1),
             dns_seq: AtomicU64::new(1),
+            rpc_seq: AtomicU64::new(1),
             flush_lock: Mutex::new(()),
         })
     }
@@ -513,6 +534,7 @@ impl AppState {
         pubkey_b64: String,
         meta: &HandshakeMeta,
         cancel_tx: watch::Sender<bool>,
+        cmd_tx: mpsc::Sender<ServerEnvelope>,
     ) {
         let now_ms = now_unix_ms();
         let (hello, transport, prev_cancel) = {
@@ -526,6 +548,7 @@ impl AppState {
             st.active_conn_id = conn_id;
             st.active_agent_pubkey = Some(pubkey_b64.clone());
             st.active_agent_cancel = Some(cancel_tx);
+            st.active_agent_cmd_tx = Some(cmd_tx);
             st.pending_agents.remove(&pubkey_b64);
 
             if let Some(rec) = st.adopted_agents.get_mut(&pubkey_b64) {
@@ -571,6 +594,8 @@ impl AppState {
                 st.agent_connected = false;
                 st.active_agent_pubkey = None;
                 st.active_agent_cancel = None;
+                st.active_agent_cmd_tx = None;
+                st.pending_test_ap.clear();
                 Some((st.hello.clone(), self.build_transport_status(&st)))
             } else {
                 None
@@ -671,7 +696,7 @@ impl AppState {
     }
 
     pub async fn handle_devices(&self, payload: DevicesPayload) {
-        let enriched_payload = {
+        let (enriched_payload, topo) = {
             let mut st = self.inner.write().await;
             let incoming_fp = device_fingerprints(&payload.devices);
             st.devices_dirty = incoming_fp != st.last_persisted_devices;
@@ -687,13 +712,16 @@ impl AppState {
             }
             st.devices = payload.devices;
             st.devices_ts_unix_ms = Some(payload.ts_unix_ms);
-            DevicesPayload {
+            let enriched = DevicesPayload {
                 ts_unix_ms: payload.ts_unix_ms,
                 devices: enrich_devices(&st.devices, &st.client_traffic),
-            }
+            };
+            let topo = self.build_topology_locked(&st);
+            (enriched, topo)
         };
 
         let _ = self.live_tx.send(LiveFrame::Devices(enriched_payload));
+        let _ = self.live_tx.send(LiveFrame::Topology(topo));
     }
 
     pub async fn handle_client_traffic(&self, payload: ClientTrafficPayload) {
@@ -1233,6 +1261,8 @@ impl AppState {
         let (_, _, history) = self.query_history("2m").await;
         let st = self.inner.read().await;
         let transport = self.build_transport_status(&st);
+        let aps = self.build_ap_views_locked(&st);
+        let topology = self.build_topology_locked(&st);
 
         LiveFrame::Snapshot {
             agent_connected: st.agent_connected,
@@ -1242,6 +1272,693 @@ impl AppState {
             devices_ts_unix_ms: st.devices_ts_unix_ms,
             history,
             transport: Some(transport),
+            aps,
+            topology: Some(topology),
+        }
+    }
+
+    // --- OpenWrt Access Point Management & Topology ---
+
+    fn decrypt_ap_configs_locked(&self, st: &InnerState, enabled_only: bool) -> Vec<OpenWrtApConfig> {
+        let mut out = Vec::with_capacity(st.openwrt_aps.len());
+        for row in &st.openwrt_aps {
+            if enabled_only && !row.enabled {
+                continue;
+            }
+            let password = match decrypt_secret(self.server_keypair.private_bytes(), &row.password_enc)
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    tracing::warn!(ap_id = %row.id, error = %err, "failed to decrypt OpenWrt AP password");
+                    continue;
+                }
+            };
+            out.push(OpenWrtApConfig {
+                id: row.id.clone(),
+                name: row.name.clone(),
+                location: row.location.clone(),
+                url: row.url.clone(),
+                username: row.username.clone(),
+                password,
+                uplink_mode: row.uplink_mode.clone(),
+                enabled: row.enabled,
+            });
+        }
+        out
+    }
+
+    fn ap_configs_metadata_locked(st: &InnerState) -> Vec<OpenWrtApConfig> {
+        st.openwrt_aps
+            .iter()
+            .map(|row| OpenWrtApConfig {
+                id: row.id.clone(),
+                name: row.name.clone(),
+                location: row.location.clone(),
+                url: row.url.clone(),
+                username: row.username.clone(),
+                password: String::new(),
+                uplink_mode: row.uplink_mode.clone(),
+                enabled: row.enabled,
+            })
+            .collect()
+    }
+
+    pub async fn active_ap_configs_for_agent(&self) -> Vec<OpenWrtApConfig> {
+        let st = self.inner.read().await;
+        self.decrypt_ap_configs_locked(&st, true)
+    }
+
+    pub async fn push_ap_configs_to_agent(&self) {
+        let (cmd_tx, aps) = {
+            let st = self.inner.read().await;
+            (
+                st.active_agent_cmd_tx.clone(),
+                self.decrypt_ap_configs_locked(&st, true),
+            )
+        };
+        if let Some(tx) = cmd_tx {
+            let _ = tx.send(ServerEnvelope::SyncApConfigs { aps }).await;
+        }
+    }
+
+    fn build_ap_views_locked(&self, st: &InnerState) -> Vec<AccessPointView> {
+        let meta_configs = Self::ap_configs_metadata_locked(st);
+        let uplinks = resolve_ap_uplinks(&meta_configs, &st.ap_telemetry);
+
+        st.openwrt_aps
+            .iter()
+            .map(|row| {
+                let snap = st.ap_telemetry.get(&row.id);
+                let resolved = uplinks.get(&row.id);
+                let effective_uplink = resolved
+                    .map(|r| r.effective_uplink.clone())
+                    .unwrap_or_else(|| "gateway".to_string());
+                let detected_uplink = resolved
+                    .map(|r| r.detected_uplink.clone())
+                    .or_else(|| snap.and_then(|s| s.detected_uplink.clone()));
+
+                AccessPointView {
+                    id: row.id.clone(),
+                    name: row.name.clone(),
+                    location: row.location.clone(),
+                    url: row.url.clone(),
+                    username: row.username.clone(),
+                    uplink_mode: row.uplink_mode.clone(),
+                    enabled: row.enabled,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
+                    online: row.enabled && snap.is_some_and(|s| s.online),
+                    hostname: snap.and_then(|s| s.hostname.clone()),
+                    model: snap.and_then(|s| s.model.clone()),
+                    firmware: snap.and_then(|s| s.firmware.clone()),
+                    uptime_secs: snap.and_then(|s| s.uptime_secs),
+                    radios: snap.map(|s| s.radios.clone()).unwrap_or_default(),
+                    client_count: snap.map(|s| s.stations.len() as u32).unwrap_or(0),
+                    effective_uplink,
+                    detected_uplink,
+                    last_poll_ts: snap.map(|s| s.polled_at_ms),
+                    last_error: snap.and_then(|s| s.last_error.clone()),
+                }
+            })
+            .collect()
+    }
+
+    pub async fn list_aps(&self) -> Vec<AccessPointView> {
+        let st = self.inner.read().await;
+        self.build_ap_views_locked(&st)
+    }
+
+    pub async fn create_ap(&self, req: CreateApRequest) -> Result<AccessPointView, String> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err("AP name is required".to_string());
+        }
+        let location = req.location.trim().to_string();
+        let url_clean = sanitize_ap_base_url(&req.url)?;
+        let username = req.username.trim().to_string();
+        if username.is_empty() {
+            return Err("ubus username is required".to_string());
+        }
+        if req.password.trim().is_empty() {
+            return Err("ubus password is required".to_string());
+        }
+        let uplink_mode = validate_uplink_mode(&req.uplink_mode, None)?;
+        let password_enc = encrypt_secret(self.server_keypair.private_bytes(), &req.password)?;
+        let now_ms = now_unix_ms();
+        let id = generate_ap_id(&name);
+
+        let row = OpenWrtApRow {
+            id: id.clone(),
+            name,
+            location,
+            url: url_clean,
+            username,
+            password_enc,
+            uplink_mode,
+            enabled: req.enabled,
+            created_at: now_ms,
+            updated_at: now_ms,
+        };
+
+        let db = self.db.clone();
+        let row_db = row.clone();
+        tokio::task::spawn_blocking(move || db.insert_openwrt_ap(&row_db))
+            .await
+            .map_err(|e| format!("AP create task failed: {e}"))?
+            .map_err(|e| format!("failed to persist OpenWrt AP: {e}"))?;
+
+        let (view, all_views, topo) = {
+            let mut st = self.inner.write().await;
+            st.openwrt_aps.push(row);
+            let views = self.build_ap_views_locked(&st);
+            let view = views
+                .iter()
+                .find(|v| v.id == id)
+                .cloned()
+                .ok_or_else(|| "created AP not found".to_string())?;
+            let topo = self.build_topology_locked(&st);
+            (view, views, topo)
+        };
+
+        self.push_ap_configs_to_agent().await;
+        let _ = self.live_tx.send(LiveFrame::Aps { aps: all_views });
+        let _ = self.live_tx.send(LiveFrame::Topology(topo));
+        Ok(view)
+    }
+
+    pub async fn update_ap(
+        &self,
+        id: &str,
+        req: UpdateApRequest,
+    ) -> Result<Option<AccessPointView>, String> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err("AP name is required".to_string());
+        }
+        let location = req.location.trim().to_string();
+        let url_clean = sanitize_ap_base_url(&req.url)?;
+        let username = req.username.trim().to_string();
+        if username.is_empty() {
+            return Err("ubus username is required".to_string());
+        }
+        let uplink_mode = validate_uplink_mode(&req.uplink_mode, Some(id))?;
+
+        let existing = {
+            let st = self.inner.read().await;
+            st.openwrt_aps.iter().find(|r| r.id == id).cloned()
+        };
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+
+        let password_enc = match req.password.as_deref() {
+            Some(p) if !p.trim().is_empty() => {
+                encrypt_secret(self.server_keypair.private_bytes(), p)?
+            }
+            _ => existing.password_enc.clone(),
+        };
+
+        let updated_row = OpenWrtApRow {
+            id: existing.id.clone(),
+            name,
+            location,
+            url: url_clean,
+            username,
+            password_enc,
+            uplink_mode,
+            enabled: req.enabled,
+            created_at: existing.created_at,
+            updated_at: now_unix_ms(),
+        };
+
+        let db = self.db.clone();
+        let row_db = updated_row.clone();
+        tokio::task::spawn_blocking(move || db.update_openwrt_ap(&row_db))
+            .await
+            .map_err(|e| format!("AP update task failed: {e}"))?
+            .map_err(|e| format!("failed to update OpenWrt AP: {e}"))?;
+
+        let (view, all_views, topo) = {
+            let mut st = self.inner.write().await;
+            if let Some(slot) = st.openwrt_aps.iter_mut().find(|r| r.id == id) {
+                *slot = updated_row;
+            }
+            if !req.enabled {
+                st.ap_telemetry.remove(id);
+            }
+            let views = self.build_ap_views_locked(&st);
+            let view = views.iter().find(|v| v.id == id).cloned();
+            let topo = self.build_topology_locked(&st);
+            (view, views, topo)
+        };
+
+        self.push_ap_configs_to_agent().await;
+        let _ = self.live_tx.send(LiveFrame::Aps { aps: all_views });
+        let _ = self.live_tx.send(LiveFrame::Topology(topo));
+        Ok(view)
+    }
+
+    pub async fn delete_ap(&self, id: &str) -> Result<bool, String> {
+        let db = self.db.clone();
+        let id_owned = id.to_string();
+        let deleted = tokio::task::spawn_blocking(move || db.delete_openwrt_ap(&id_owned))
+            .await
+            .map_err(|e| format!("AP delete task failed: {e}"))?
+            .map_err(|e| format!("failed to delete OpenWrt AP: {e}"))?;
+
+        if !deleted {
+            return Ok(false);
+        }
+
+        let target_ref = format!("ap:{id}");
+        let mut reset_rows = Vec::new();
+        let (all_views, topo) = {
+            let mut st = self.inner.write().await;
+            st.openwrt_aps.retain(|r| r.id != id);
+            st.ap_telemetry.remove(id);
+            for row in &mut st.openwrt_aps {
+                if row.uplink_mode == target_ref {
+                    row.uplink_mode = "auto".to_string();
+                    row.updated_at = now_unix_ms();
+                    reset_rows.push(row.clone());
+                }
+            }
+            let views = self.build_ap_views_locked(&st);
+            let topo = self.build_topology_locked(&st);
+            (views, topo)
+        };
+
+        if !reset_rows.is_empty() {
+            let db = self.db.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for row in &reset_rows {
+                    let _ = db.update_openwrt_ap(row);
+                }
+            })
+            .await;
+        }
+
+        self.push_ap_configs_to_agent().await;
+        let _ = self.live_tx.send(LiveFrame::Aps { aps: all_views });
+        let _ = self.live_tx.send(LiveFrame::Topology(topo));
+        Ok(true)
+    }
+
+    pub async fn test_ap(&self, req: TestApHttpRequest) -> Result<TestApResult, String> {
+        let url_clean = sanitize_ap_base_url(&req.url)?;
+        let username = req.username.trim().to_string();
+        if username.is_empty() {
+            return Err("ubus username is required".to_string());
+        }
+
+        let password = match req.password.as_deref() {
+            Some(p) if !p.trim().is_empty() => p.to_string(),
+            _ => {
+                let Some(ref ap_id) = req.ap_id else {
+                    return Err("ubus password is required".to_string());
+                };
+                let enc = {
+                    let st = self.inner.read().await;
+                    st.openwrt_aps
+                        .iter()
+                        .find(|r| r.id == *ap_id)
+                        .map(|r| r.password_enc.clone())
+                }
+                .ok_or_else(|| "referenced AP not found".to_string())?;
+                decrypt_secret(self.server_keypair.private_bytes(), &enc)?
+            }
+        };
+
+        // Proxy over encrypted Noise_IK channel to opnsense-agent when connected
+        let maybe_rpc = {
+            let mut st = self.inner.write().await;
+            if let Some(cmd_tx) = st.active_agent_cmd_tx.clone() {
+                let seq = self.rpc_seq.fetch_add(1, Ordering::Relaxed);
+                let request_id = format!("test-ap-{seq}");
+                let (resp_tx, resp_rx) = oneshot::channel();
+                st.pending_test_ap.insert(request_id.clone(), resp_tx);
+                Some((cmd_tx, request_id, resp_rx))
+            } else {
+                None
+            }
+        };
+
+        if let Some((cmd_tx, request_id, resp_rx)) = maybe_rpc {
+            let send_res = cmd_tx
+                .send(ServerEnvelope::TestApRequest(TestApRpcRequest {
+                    request_id: request_id.clone(),
+                    url: url_clean.clone(),
+                    username: username.clone(),
+                    password: password.clone(),
+                }))
+                .await;
+            if send_res.is_ok() {
+                match tokio::time::timeout(Duration::from_secs(10), resp_rx).await {
+                    Ok(Ok(result)) => return Ok(result),
+                    Ok(Err(_)) | Err(_) => {
+                        let mut st = self.inner.write().await;
+                        st.pending_test_ap.remove(&request_id);
+                        tracing::warn!(
+                            request_id = %request_id,
+                            "TestApRequest via agent timed out or closed; falling back to direct ubus test"
+                        );
+                    }
+                }
+            } else {
+                let mut st = self.inner.write().await;
+                st.pending_test_ap.remove(&request_id);
+            }
+        }
+
+        // Direct fallback from opnsense-server
+        Ok(self.ubus_client.test_ap(&url_clean, &username, &password).await)
+    }
+
+    /// Stores incoming OpenWrt AP telemetry purely in RAM (zero SQLite writes) and
+    /// broadcasts updated AP views and merged topology to live UI clients.
+    pub async fn handle_ap_telemetry(&self, payload: ApTelemetryPayload) {
+        let (views, topo) = {
+            let mut st = self.inner.write().await;
+            let known_ids: HashSet<String> = st.openwrt_aps.iter().map(|r| r.id.clone()).collect();
+            for snap in payload.aps {
+                if known_ids.contains(&snap.ap_id) {
+                    st.ap_telemetry.insert(snap.ap_id.clone(), snap);
+                }
+            }
+            let views = self.build_ap_views_locked(&st);
+            let topo = self.build_topology_locked(&st);
+            (views, topo)
+        };
+
+        let _ = self.live_tx.send(LiveFrame::Aps { aps: views });
+        let _ = self.live_tx.send(LiveFrame::Topology(topo));
+    }
+
+    pub async fn handle_test_ap_response(&self, resp: TestApResponsePayload) {
+        let tx = {
+            let mut st = self.inner.write().await;
+            st.pending_test_ap.remove(&resp.request_id)
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(resp.result);
+        }
+    }
+
+    pub async fn build_topology(&self) -> TopologyResponse {
+        let st = self.inner.read().await;
+        self.build_topology_locked(&st)
+    }
+
+    fn build_topology_locked(&self, st: &InnerState) -> TopologyResponse {
+        let now_ms = now_unix_ms();
+
+        // 1. Gateway summary from Hello + WAN interface
+        let hostname = st
+            .hello
+            .as_ref()
+            .map(|h| h.hostname.clone())
+            .unwrap_or_else(|| "OPNsense".to_string());
+        let model = st
+            .hello
+            .as_ref()
+            .map(|h| h.cpu_model.clone())
+            .unwrap_or_else(|| "OPNsense".to_string());
+        let wan_iface = st.latest_tick.as_ref().and_then(|t| {
+            t.interfaces
+                .iter()
+                .find(|i| i.label.eq_ignore_ascii_case("WAN") || i.iface == "pppoe0")
+                .or_else(|| t.interfaces.first())
+        });
+        let gateway = TopologyGateway {
+            hostname,
+            model,
+            wan_online: wan_iface.map(|w| w.link_up).unwrap_or(st.agent_connected),
+            wan_rx_bps: wan_iface.map(|w| w.rx_bps).unwrap_or(0),
+            wan_tx_bps: wan_iface.map(|w| w.tx_bps).unwrap_or(0),
+        };
+
+        // 2. Resolve AP uplinks & build station MAC index + AP self-identity filter sets
+        let enabled_rows: Vec<&OpenWrtApRow> =
+            st.openwrt_aps.iter().filter(|r| r.enabled).collect();
+        let meta_configs: Vec<OpenWrtApConfig> = enabled_rows
+            .iter()
+            .map(|row| OpenWrtApConfig {
+                id: row.id.clone(),
+                name: row.name.clone(),
+                location: row.location.clone(),
+                url: row.url.clone(),
+                username: row.username.clone(),
+                password: String::new(),
+                uplink_mode: row.uplink_mode.clone(),
+                enabled: row.enabled,
+            })
+            .collect();
+        let uplinks = resolve_ap_uplinks(&meta_configs, &st.ap_telemetry);
+
+        let mut ap_self_macs: HashSet<String> = HashSet::new();
+        let mut ap_self_ips: HashSet<String> = HashSet::new();
+        let mut station_by_mac: HashMap<String, (String, String, ApStationInfo)> = HashMap::new();
+
+        for row in &enabled_rows {
+            if let Some(host) = extract_url_host(&row.url) {
+                ap_self_ips.insert(host);
+            }
+            if let Some(snap) = st.ap_telemetry.get(&row.id) {
+                for m in &snap.local_macs {
+                    ap_self_macs.insert(m.to_ascii_lowercase());
+                }
+                for radio in &snap.radios {
+                    if let Some(ref bssid) = radio.bssid {
+                        ap_self_macs.insert(bssid.to_ascii_lowercase());
+                    }
+                }
+                if snap.online {
+                    for sta in &snap.stations {
+                        let mac = sta.mac.to_ascii_lowercase();
+                        // If a roaming client momentarily appears on two APs, prefer freshest (lowest inactive_ms)
+                        match station_by_mac.get(&mac) {
+                            Some((_, _, existing))
+                                if existing.inactive_ms.unwrap_or(u64::MAX)
+                                    <= sta.inactive_ms.unwrap_or(u64::MAX) => {}
+                            _ => {
+                                station_by_mac
+                                    .insert(mac, (row.id.clone(), row.name.clone(), sta.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Merge OPNsense devices + live traffic with OpenWrt Wi-Fi stations by MAC
+        let enriched = enrich_devices(&st.devices, &st.client_traffic);
+        let mut seen_client_macs: HashSet<String> = HashSet::new();
+        let mut clients: Vec<TopologyClientNode> = Vec::with_capacity(enriched.len());
+
+        for dev in enriched {
+            let mac = dev.mac.to_ascii_lowercase();
+            // Exclude paired OpenWrt APs themselves from appearing as duplicate client leaves
+            let is_paired_ap = ap_self_macs.contains(&mac)
+                || dev
+                    .ipv4s
+                    .iter()
+                    .any(|ip| ap_self_ips.contains(&ip.to_ascii_lowercase()));
+            if is_paired_ap {
+                continue;
+            }
+            seen_client_macs.insert(mac.clone());
+
+            let wifi = station_by_mac.get(&mac);
+            let (ap_id, ap_name, band, ssid, rssi_dbm, phy_rate_mbps, network) =
+                if let Some((aid, aname, sta)) = wifi {
+                    let net = if dev.iface_label.eq_ignore_ascii_case("IoT")
+                        || sta.network.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("iot"))
+                    {
+                        "IoT".to_string()
+                    } else {
+                        dev.iface_label.clone()
+                    };
+                    let phy = match (sta.rx_rate_mbps, sta.tx_rate_mbps) {
+                        (Some(r), Some(t)) => Some(r.max(t)),
+                        (Some(r), None) => Some(r),
+                        (None, Some(t)) => Some(t),
+                        (None, None) => None,
+                    };
+                    (
+                        Some(aid.clone()),
+                        Some(aname.clone()),
+                        sta.band.clone(),
+                        sta.ssid.clone(),
+                        sta.rssi_dbm,
+                        phy,
+                        net,
+                    )
+                } else {
+                    (
+                        None,
+                        None,
+                        "wired".to_string(),
+                        None,
+                        None,
+                        None,
+                        dev.iface_label.clone(),
+                    )
+                };
+
+            let online = matches!(dev.status, DeviceStatus::Online) || wifi.is_some();
+            let device_type =
+                classify_topology_device_type(dev.hostname.as_deref(), dev.vendor.as_deref(), &network);
+
+            clients.push(TopologyClientNode {
+                mac,
+                ipv4s: dev.ipv4s,
+                hostname: dev.hostname,
+                vendor: dev.vendor,
+                iface: dev.iface,
+                network,
+                online,
+                rx_bps: dev.rx_bps,
+                tx_bps: dev.tx_bps,
+                active_flows: dev.active_flows,
+                ap_id,
+                ap_name,
+                band,
+                ssid,
+                rssi_dbm,
+                phy_rate_mbps,
+                device_type,
+            });
+        }
+
+        // Include any Wi-Fi station currently associated on an AP that hasn't entered OPNsense ARP yet
+        for (mac, (aid, aname, sta)) in &station_by_mac {
+            if seen_client_macs.contains(mac) || ap_self_macs.contains(mac) {
+                continue;
+            }
+            let network = if sta.network.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("iot")) {
+                "IoT".to_string()
+            } else {
+                "LAN".to_string()
+            };
+            let phy = match (sta.rx_rate_mbps, sta.tx_rate_mbps) {
+                (Some(r), Some(t)) => Some(r.max(t)),
+                (Some(r), None) => Some(r),
+                (None, Some(t)) => Some(t),
+                (None, None) => None,
+            };
+            let device_type = classify_topology_device_type(None, None, &network);
+            clients.push(TopologyClientNode {
+                mac: mac.clone(),
+                ipv4s: Vec::new(),
+                hostname: None,
+                vendor: None,
+                iface: sta.ifname.clone(),
+                network,
+                online: true,
+                rx_bps: 0.0,
+                tx_bps: 0.0,
+                active_flows: 0,
+                ap_id: Some(aid.clone()),
+                ap_name: Some(aname.clone()),
+                band: sta.band.clone(),
+                ssid: sta.ssid.clone(),
+                rssi_dbm: sta.rssi_dbm,
+                phy_rate_mbps: phy,
+                device_type,
+            });
+        }
+
+        clients.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| (b.rx_bps + b.tx_bps).total_cmp(&(a.rx_bps + a.tx_bps)))
+                .then_with(|| a.mac.cmp(&b.mac))
+        });
+
+        // 4. Build TopologyApNode list with direct + downstream mesh subtree traffic rollups
+        let mut direct_stats: HashMap<String, (u32, f64, f64)> = HashMap::new();
+        for c in &clients {
+            if let Some(ref aid) = c.ap_id {
+                let entry = direct_stats.entry(aid.clone()).or_insert((0, 0.0, 0.0));
+                if c.online {
+                    entry.0 += 1;
+                }
+                entry.1 += c.rx_bps;
+                entry.2 += c.tx_bps;
+            }
+        }
+
+        // Propagate child mesh AP traffic upward to parent APs (acyclic via resolve_ap_uplinks)
+        let mut subtree_rates: HashMap<String, (f64, f64)> = enabled_rows
+            .iter()
+            .map(|r| {
+                let (_, rx, tx) = direct_stats.get(&r.id).copied().unwrap_or((0, 0.0, 0.0));
+                (r.id.clone(), (rx, tx))
+            })
+            .collect();
+
+        for row in &enabled_rows {
+            let (_, rx, tx) = direct_stats.get(&row.id).copied().unwrap_or((0, 0.0, 0.0));
+            if rx == 0.0 && tx == 0.0 {
+                continue;
+            }
+            let mut cur_id = row.id.clone();
+            let mut hops = 0usize;
+            while hops < enabled_rows.len() {
+                hops += 1;
+                let Some(parent) = uplinks
+                    .get(&cur_id)
+                    .and_then(|u| u.effective_uplink.strip_prefix("ap:"))
+                else {
+                    break;
+                };
+                if let Some(acc) = subtree_rates.get_mut(parent) {
+                    acc.0 += rx;
+                    acc.1 += tx;
+                }
+                cur_id = parent.to_string();
+            }
+        }
+
+        let aps: Vec<TopologyApNode> = enabled_rows
+            .iter()
+            .map(|row| {
+                let snap = st.ap_telemetry.get(&row.id);
+                let resolved = uplinks.get(&row.id);
+                let parent_id = resolved
+                    .map(|r| r.effective_uplink.clone())
+                    .unwrap_or_else(|| "gateway".to_string());
+                let is_mesh_backhaul = resolved.is_some_and(|r| r.is_mesh_backhaul);
+                let mesh_rssi_dbm = resolved.and_then(|r| r.mesh_rssi_dbm);
+                let (direct_count, _, _) =
+                    direct_stats.get(&row.id).copied().unwrap_or((0, 0.0, 0.0));
+                let (rx_bps, tx_bps) = subtree_rates.get(&row.id).copied().unwrap_or((0.0, 0.0));
+
+                TopologyApNode {
+                    id: row.id.clone(),
+                    name: row.name.clone(),
+                    location: row.location.clone(),
+                    url: row.url.clone(),
+                    online: snap.is_some_and(|s| s.online),
+                    model: snap.and_then(|s| s.model.clone()),
+                    firmware: snap.and_then(|s| s.firmware.clone()),
+                    uplink_mode: row.uplink_mode.clone(),
+                    parent_id,
+                    is_mesh_backhaul,
+                    mesh_rssi_dbm,
+                    radios: snap.map(|s| s.radios.clone()).unwrap_or_default(),
+                    client_count: direct_count,
+                    rx_bps: round2(rx_bps),
+                    tx_bps: round2(tx_bps),
+                }
+            })
+            .collect();
+
+        TopologyResponse {
+            ts_unix_ms: now_ms,
+            gateway,
+            aps,
+            clients,
         }
     }
 
@@ -1636,6 +2353,154 @@ pub fn now_unix_ms() -> i64 {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+fn sanitize_ap_base_url(raw: &str) -> Result<String, String> {
+    let normalized = normalize_ubus_url(raw)?;
+    Ok(normalized
+        .strip_suffix("/ubus")
+        .unwrap_or(&normalized)
+        .to_string())
+}
+
+fn validate_uplink_mode(raw: &str, self_id: Option<&str>) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "auto" {
+        return Ok("auto".to_string());
+    }
+    if trimmed == "gateway" {
+        return Ok("gateway".to_string());
+    }
+    if let Some(parent_id) = trimmed.strip_prefix("ap:") {
+        if parent_id.is_empty() {
+            return Err("uplink_mode ap:<id> requires a parent AP id".to_string());
+        }
+        if self_id == Some(parent_id) {
+            return Err("AP cannot use itself as uplink parent".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+    Err("uplink_mode must be 'auto', 'gateway', or 'ap:<id>'".to_string())
+}
+
+fn generate_ap_id(name: &str) -> String {
+    let slug: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let prefix = if slug.is_empty() {
+        "ap".to_string()
+    } else {
+        slug.chars().take(20).collect()
+    };
+    let suffix = opnsense_shared::crypto::random_hex_suffix();
+    format!("{prefix}-{suffix}")
+}
+
+pub fn classify_topology_device_type(
+    hostname: Option<&str>,
+    vendor: Option<&str>,
+    network: &str,
+) -> String {
+    let hay = format!(
+        "{} {} {}",
+        hostname.unwrap_or(""),
+        vendor.unwrap_or(""),
+        network
+    )
+    .to_ascii_lowercase();
+    let net_up = network.to_ascii_uppercase();
+
+    if hay.contains("macbook")
+        || hay.contains("mbp")
+        || hay.contains("mba")
+        || hay.contains("mac-mini")
+        || hay.contains("macmini")
+        || hay.contains("studio-mac")
+        || hay.contains("imac")
+        || hay.contains("ipad")
+        || hay.contains("iphone")
+        || hay.contains("watch")
+        || hay.contains("pixel")
+        || hay.contains("galaxy")
+        || hay.contains("phone")
+        || hay.contains("laptop")
+        || hay.contains("thinkpad")
+        || hay.contains("workstation")
+        || hay.contains("desktop")
+        || hay.contains("windows")
+    {
+        return "personal".to_string();
+    }
+    if hay.contains("apple-tv")
+        || hay.contains("appletv")
+        || hay.contains("homepod")
+        || hay.contains("ps5")
+        || hay.contains("playstation")
+        || hay.contains("xbox")
+        || hay.contains("nintendo")
+        || hay.contains("tv")
+        || hay.contains("bravia")
+        || hay.contains("roku")
+        || hay.contains("chromecast")
+        || hay.contains("projector")
+        || hay.contains("speaker")
+        || hay.contains("sonos")
+    {
+        return "media".to_string();
+    }
+    if net_up == "NAS"
+        || net_up == "PRXMX"
+        || hay.contains("truenas")
+        || hay.contains("synology")
+        || hay.contains("qnap")
+        || hay.contains("nas")
+        || hay.contains("proxmox")
+        || hay.contains("pve")
+        || hay.contains("server")
+        || hay.contains("ubuntu")
+        || hay.contains("debian")
+        || hay.contains("docker")
+    {
+        return "server".to_string();
+    }
+    if hay.contains("switch")
+        || hay.contains("router")
+        || hay.contains("mikrotik")
+        || hay.contains("ubiquiti")
+        || hay.contains("opnsense")
+    {
+        return "network".to_string();
+    }
+    if net_up == "IOT"
+        || hay.contains("roborock")
+        || hay.contains("vacuum")
+        || hay.contains("cam")
+        || hay.contains("hue")
+        || hay.contains("signify")
+        || hay.contains("plug")
+        || hay.contains("shelly")
+        || hay.contains("sonoff")
+        || hay.contains("aqara")
+        || hay.contains("tuya")
+        || hay.contains("esp32")
+        || hay.contains("espressif")
+        || hay.contains("sensor")
+        || hay.contains("hub")
+        || hay.contains("midea")
+        || hay.contains("daikin")
+    {
+        return "iot".to_string();
+    }
+    if hay.contains("apple") || hay.contains("intel") {
+        return "personal".to_string();
+    }
+    "iot".to_string()
 }
 
 #[cfg(test)]
