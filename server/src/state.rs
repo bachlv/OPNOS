@@ -695,6 +695,26 @@ impl AppState {
         let _ = self.live_tx.send(LiveFrame::Tick(tick));
     }
 
+    pub async fn record_device_presence(&self, conn_id: u64, source: &str, snapshot: &DevicesPayload) {
+        if snapshot.presence_complete.is_none() {
+            return;
+        }
+        // Keep a superseded connection from replacing the active collector's checkpoint.
+        let st = self.inner.read().await;
+        if !st.agent_connected || st.active_conn_id != conn_id {
+            return;
+        }
+        let db = self.db.clone();
+        let source = source.to_owned();
+        let observations = snapshot.clone();
+        match tokio::task::spawn_blocking(move || db.record_presence(&source, &observations)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "failed to record device presence"),
+            Err(err) => tracing::warn!(error = %err, "device presence task failed"),
+        }
+        drop(st);
+    }
+
     pub async fn handle_devices(&self, payload: DevicesPayload) {
         let (enriched_payload, topo) = {
             let mut st = self.inner.write().await;
@@ -713,6 +733,7 @@ impl AppState {
             st.devices = payload.devices;
             st.devices_ts_unix_ms = Some(payload.ts_unix_ms);
             let enriched = DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: payload.ts_unix_ms,
                 devices: enrich_devices(&st.devices, &st.client_traffic),
             };
@@ -1072,6 +1093,9 @@ impl AppState {
                     Err(err) => {
                         tracing::warn!(error = %err, "failed to prune old client traffic rollups");
                     }
+                }
+                if let Err(err) = db.prune_presence(now_ms) {
+                    tracing::warn!(error = %err, "failed to prune old presence events");
                 }
                 match db.wal_checkpoint_truncate() {
                     Ok((busy, log, ckpt)) => {
@@ -2880,6 +2904,7 @@ mod tests {
         // 1. First device report marks dirty but does NOT write to SQLite immediately
         state
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: 1_700_000_000_000,
                 devices: vec![dev1.clone(), dev2.clone()],
             })
@@ -2899,6 +2924,7 @@ mod tests {
         dev1_lease_only.ipv4s.reverse();
         state
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: 1_700_000_030_000,
                 devices: vec![dev2.clone(), dev1_lease_only],
             })
@@ -2917,6 +2943,7 @@ mod tests {
         dev1_stale.status = DeviceStatus::Stale;
         state
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: 1_700_000_060_000,
                 devices: vec![dev1_stale.clone()],
             })
@@ -2933,6 +2960,7 @@ mod tests {
         let restarted = AppState::new("tok".into(), state.db.clone());
         restarted
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: 1_700_000_090_000,
                 devices: vec![dev1_stale],
             })
@@ -2997,6 +3025,7 @@ mod tests {
         // Startup hydration must immediately load 24h totals from SQLite
         state
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: now - 120_000,
                 devices: vec![make_device(mac, "studio-mac", None)],
             })
@@ -3094,6 +3123,7 @@ mod tests {
 
         state
             .handle_devices(DevicesPayload {
+                presence_complete: None,
                 ts_unix_ms: 1_700_000_000_000,
                 devices: vec![make_device(mac, "studio-mac", None)],
             })
@@ -3193,5 +3223,6 @@ mod tests {
         let (_, dns_all) = state.get_client_dns(mac, 500).await;
         assert_eq!(dns_all.len(), CLIENT_DNS_CAPACITY);
         assert_eq!(dns_all.last().unwrap().seq, 51);
+
     }
 }

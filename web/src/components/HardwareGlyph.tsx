@@ -1,4 +1,4 @@
-import type { DeviceInfo } from "../types";
+import type { DeviceInfo } from "@/lib/types";
 
 /**
  * Vector Hardware Product Glyphs — Ported from imetn/homelab-os (MIT).

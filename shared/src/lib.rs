@@ -52,6 +52,9 @@ pub struct TickPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DevicesPayload {
     pub ts_unix_ms: i64,
+    /// Completeness of ARP/NDP collection. Absent on older agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_complete: Option<bool>,
     pub devices: Vec<DeviceInfo>,
 }
 
@@ -302,6 +305,23 @@ pub struct ClientFlowsResponse {
 pub struct ClientDnsResponse {
     pub mac: String,
     pub events: Vec<DnsQueryEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PresenceEvent {
+    pub ts_unix_ms: i64,
+    pub mac: String,
+    pub online: bool,
+    pub hostname: Option<String>,
+    pub network: Option<String>,
+    pub ip: Option<String>,
+    pub online_duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PresenceResponse {
+    pub events: Vec<PresenceEvent>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

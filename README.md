@@ -10,7 +10,7 @@ A lightweight, self-hosted network console for **OPNsense**. Zero-fork Rust tele
 
 ## What it does
 
-- **Live gateway overview**: 1-second WAN/LAN/VLAN/VPN throughput mirrored bar histograms (`2m` / `15m` / `1h` / `6h` / `24h`), CPU/memory/load stats, WAN IPv4 & IPv6 prefix, and a 3D N150 router chassis view with animated live port activity
+- **Live gateway overview**: 1-second upload and download line charts for selected WAN/LAN/VLAN/VPN interfaces (`2m` / `15m` / `1h` / `6h` / `24h`), CPU/memory/load stats, WAN IPv4 & IPv6 prefix, and a 3D N150 router chassis view with animated live port activity
 - **Gateways & WAN probes**: reads OPNsense `dpinger` Unix sockets directly and runs async TCP probes (`1.1.1.1:443`, `8.8.8.8:443`, or custom targets) with RTT, jitter, packet loss, and a 24-segment line health bar
 - **Interfaces & tunnels**: per-interface Rx/Tx throughput, packet rates, drops/errors, inline sparklines, and WireGuard / Tailscale tunnel visibility
 - **Client inventory**: merges `dnsmasq.leases`, `arp -an`, `ndp -an`, and OPNsense's hostwatch OUI vendor table into a searchable device list with subnet grouping, hardware glyphs, and a slide-over inspector drawer

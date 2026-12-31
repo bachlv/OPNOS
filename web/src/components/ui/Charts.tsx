@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { formatBps, formatTimeShort } from "../../format";
+import { formatBps, formatTimeShort } from "@/lib/format";
 
 export interface ThroughputPoint {
   ts: number;
@@ -29,6 +29,27 @@ export const CLIENT_RANGE_MAX_GAP_MS: Record<"15m" | "1h" | "6h" | "24h", number
   "6h": 320_000,
   "24h": 960_000,
 };
+
+export function throughputWindow(
+  first: number | undefined,
+  latest: number | undefined,
+  windowMs?: number,
+): [number, number] {
+  const now = Date.now();
+  if (first === undefined || latest === undefined) {
+    return [now - (windowMs !== undefined && Number.isFinite(windowMs) && windowMs > 0 ? windowMs : 120_000), now];
+  }
+  if (windowMs === undefined || !Number.isFinite(windowMs) || windowMs <= 0) {
+    return [Math.min(first, latest - 1_000), latest];
+  }
+
+  // During healthy live streaming or large clock skew, anchor to the last measured point.
+  // After a brief disconnect, leave the right edge at the current time to show the gap.
+  const grace = Math.min(15_000, Math.max(5_000, Math.round(windowMs * 0.05)));
+  const lag = now - latest;
+  const end = lag > grace && lag < windowMs ? now : latest;
+  return [end - windowMs, end];
+}
 
 interface DualBarSlot {
   x: number;
@@ -104,35 +125,12 @@ export function DualBarChart({
       valid.sort((a, b) => a.ts - b.ts);
     }
 
-    const now = Date.now();
-    const hasFixedWindow =
-      typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs > 0;
-
-    let windowEnd: number;
-    let windowStart: number;
-    if (valid.length === 0) {
-      windowEnd = now;
-      windowStart = hasFixedWindow ? windowEnd - windowMs : windowEnd - 120_000;
-    } else if (hasFixedWindow) {
-      const latestTs = valid[valid.length - 1].ts;
-      const liveGraceMs = Math.min(15_000, Math.max(5_000, Math.round(windowMs * 0.05)));
-      const lagMs = now - latestTs;
-      if (lagMs >= -liveGraceMs && lagMs <= liveGraceMs) {
-        // Active live stream: anchor right edge to latestTs to avoid minor NTP skew gaps
-        // and keep paused charts frozen.
-        windowEnd = latestTs;
-      } else if (lagMs > liveGraceMs && lagMs < windowMs) {
-        // Idle client or disconnected agent within the window: right edge stays at real Now.
-        windowEnd = now;
-      } else {
-        // Large clock skew or historical snapshot outside [now - windowMs, now].
-        windowEnd = latestTs;
-      }
-      windowStart = windowEnd - windowMs;
-    } else {
-      windowEnd = valid[valid.length - 1].ts;
-      windowStart = Math.min(valid[0].ts, windowEnd - 1_000);
-    }
+    const [windowStart, windowEnd] = throughputWindow(
+      valid[0]?.ts,
+      valid[valid.length - 1]?.ts,
+      windowMs,
+    );
+    const hasFixedWindow = typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs > 0;
 
     const spanMs = Math.max(1, windowEnd - windowStart);
 
@@ -269,8 +267,8 @@ export function DualBarChart({
     >
       <div ref={wrapRef} className="relative w-full shrink-0" style={{ height: svgH }}>
         {!hasMeasured && (
-          <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)]">
-            <span className="bg-[var(--u5-canvas)] px-2">{emptyText}</span>
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-ink-3">
+            <span className="bg-canvas px-2">{emptyText}</span>
           </span>
         )}
         <svg
@@ -356,19 +354,19 @@ export function DualBarChart({
 
         {activeBar && (
           <div
-            className={`u5-mono pointer-events-none absolute top-1.5 z-10 inline-flex items-center gap-2.5 rounded-[var(--u5-r-sm)] border border-[var(--u5-border)] bg-[var(--u5-surface)]/95 px-2.5 py-1 text-[length:var(--u5-fs-xs)] shadow-sm backdrop-blur-xs ${
+            className={`tabular-nums pointer-events-none absolute top-1.5 z-10 inline-flex items-center gap-2.5 rounded-md border border-border bg-surface/95 px-2.5 py-1 text-[11px] shadow-sm backdrop-blur-xs ${
               activeBar.x > measuredW * 0.62 ? "left-1.5" : "right-1.5"
             }`}
           >
             {activeBar.ts > 0 && (
-              <span className="text-[var(--u5-ink-2)]">
+              <span className="text-ink-2">
                 {formatTimeShort(activeBar.ts, true)}
               </span>
             )}
-            <span className="font-medium text-[var(--rate-up)]">
+            <span className="font-medium text-rate-up">
               ↑ {formatBps(activeBar.up)}
             </span>
-            <span className="font-medium text-[var(--rate-down)]">
+            <span className="font-medium text-rate-down">
               ↓ {formatBps(activeBar.down)}
             </span>
           </div>
@@ -377,7 +375,7 @@ export function DualBarChart({
 
       {/* Always rendered with fixed height so switching ranges never shifts vertical layout */}
       <div
-        className="u5-mono flex shrink-0 items-end justify-between gap-1 whitespace-nowrap text-[length:var(--u5-fs-xs)] leading-none text-[var(--u5-ink-3)]"
+        className="tabular-nums flex shrink-0 items-end justify-between gap-1 whitespace-nowrap text-[11px] leading-none text-ink-3"
         style={{ height: xAxisH }}
       >
         {xLabels.length > 0 ? (
@@ -604,7 +602,7 @@ export function LatencySparkline({
   return (
     <div ref={wrapRef} className="relative w-full select-none" style={{ height }}>
       {pts.length < 2 ? (
-        <div className="flex h-full items-center justify-center rounded-[var(--u5-r-xs)] bg-[var(--u5-subtle)]/50 text-[11px] text-[var(--u5-ink-3)]">
+        <div className="flex h-full items-center justify-center rounded-sm bg-subtle/50 text-[11px] text-ink-3">
           Collecting RTT samples…
         </div>
       ) : (
@@ -673,7 +671,7 @@ export function LatencySparkline({
           </svg>
           {active && (
             <div
-              className="u5-mono pointer-events-none absolute top-1 rounded-[5px] border border-[var(--u5-border)] bg-[var(--u5-surface)]/95 px-1.5 py-0.5 text-[10px] font-medium text-[var(--u5-ink)] shadow-xs"
+              className="tabular-nums pointer-events-none absolute top-1 rounded-[5px] border border-border bg-surface/95 px-1.5 py-0.5 text-[10px] font-medium text-ink shadow-xs"
               style={{
                 left: active.x > width * 0.55 ? 4 : undefined,
                 right: active.x <= width * 0.55 ? 4 : undefined,

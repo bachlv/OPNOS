@@ -7,13 +7,14 @@ This project directly ports and adapts design tokens, UniFi-inspired layout prim
 - Repository: https://github.com/imetn/homelab-os
 - License: MIT License
 - Ported / Adapted in:
-  - `web/src/styles/tokens.css` (Porcelain Light / Graphite Dark CSS variables & spacing/radius/typography tokens)
-  - `web/src/styles/unifi.css` (UniFi V5 44px top bar, 50px slim icon rail, whisper borderless tables, segmented control, active client strip, translucent mobile dock, and 3D N150 chassis structural CSS)
-  - `web/src/components/N150Defs.tsx` & `web/src/components/N150Chassis.tsx` (3D N150 router chassis SVG/CSS artwork, port LEDs, and animated live RJ45 cable flows)
+  - `web/src/features/timeline/TimelineView.tsx` and `web/src/features/timeline/timeline.css` (Timeline pane composition, day ruler, and event stream adapted from `src/features/timeline/` at upstream commit `a33e4a7`)
+  - `web/src/styles/index.css` (Porcelain Light / Graphite Dark CSS variables and spacing, radius, and typography tokens)
+  - `web/src/features/overview/N150Defs.tsx`, `web/src/features/overview/N150Chassis.tsx`, and `web/src/features/overview/chassis.css` (3D N150 router chassis SVG/CSS artwork, port LEDs, and animated live RJ45 cable flows)
   - `web/src/components/HardwareGlyph.tsx` (vector hardware product icons for Apple devices, NAS/servers, switches/routers, and smart-home/IoT appliances)
   - `web/src/components/ui/Charts.tsx` (mirrored vertical bar `DualBarChart` ported from `DualAreaChart`, 2px `MiniSparkline` ported from `InlineSparkline`, and 24-segment `LineHealthBar` ported from `IspHealthBar`)
   - `web/src/components/ui/Primitives.tsx` (pixel-dissolve `BrandMark`, `HalfMoonIcon`, ARIA `SegmentedControl`, and Cloudflare/Google probe SVGs)
-  - `web/src/components/AppShell.tsx` & `web/src/components/OverviewView.tsx` (UniFi OS shell and 2-column Gateway Inspector + flat right main canvas layout)
+  - `web/src/app/AppShell.tsx` and `web/src/features/overview/OverviewView.tsx` (UniFi V5 44px top bar, 50px slim icon rail, translucent mobile dock, and 2-column Gateway Inspector + flat right main canvas layout)
+  - `web/src/features/devices/ClientsView.tsx` and `web/src/features/overview/OverviewClientStrip.tsx` (whisper borderless tables and active client strip)
 
 ```text
 MIT License

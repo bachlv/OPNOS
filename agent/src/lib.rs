@@ -22,7 +22,7 @@ use opnsense_shared::noise::{
 };
 use opnsense_shared::ubus::{resolve_ap_uplinks, UbusClient};
 use opnsense_shared::{
-    AgentEnvelope, ApTelemetryPayload, ClientTrafficPayload, DeviceInfo, DevicesPayload,
+    AgentEnvelope, ApTelemetryPayload, ClientTrafficPayload, DevicesPayload,
     DnsQueryEvent, GatewayStatus, OpenWrtApConfig, ServerEnvelope, TestApResponsePayload,
     TickPayload,
 };
@@ -400,7 +400,7 @@ async fn connect_and_stream(
     send_encrypted_envelope(&mut ws_tx, &mut transport, &AgentEnvelope::Hello(hello)).await?;
 
     // 2. Send an immediate initial devices snapshot
-    let mut latest_devices: Vec<DeviceInfo> =
+    let (mut latest_devices, presence_complete) =
         collect_devices_for_backend(backend, config, oui_map).await;
     *ip_mac_table.write().await = build_ip_mac_map(&latest_devices);
     send_encrypted_envelope(
@@ -409,6 +409,7 @@ async fn connect_and_stream(
         &AgentEnvelope::Devices(DevicesPayload {
             ts_unix_ms: now_unix_ms(),
             devices: latest_devices.clone(),
+            presence_complete: Some(presence_complete),
         }),
     )
     .await?;
@@ -589,11 +590,12 @@ async fn connect_and_stream(
                 send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
             }
             _ = devices_timer.tick() => {
-                let devices = collect_devices_for_backend(backend, config, oui_map).await;
+                let (devices, presence_complete) = collect_devices_for_backend(backend, config, oui_map).await;
                 *ip_mac_table.write().await = build_ip_mac_map(&devices);
                 latest_devices = devices.clone();
                 let envelope = AgentEnvelope::Devices(DevicesPayload {
                     ts_unix_ms: now_unix_ms(),
+                    presence_complete: Some(presence_complete),
                     devices,
                 });
                 send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
@@ -703,14 +705,14 @@ async fn collect_devices_for_backend(
     backend: &CollectorBackend,
     config: &AgentConfig,
     oui_map: &std::collections::HashMap<String, String>,
-) -> Vec<opnsense_shared::DeviceInfo> {
+) -> (Vec<opnsense_shared::DeviceInfo>, bool) {
     match backend {
         #[cfg(target_os = "freebsd")]
         CollectorBackend::FreeBsd(_) => {
             devices::collect_devices(&config.dnsmasq_leases_path, &config.interface_map, oui_map)
                 .await
         }
-        CollectorBackend::Mock(c) => c.collect_devices(),
+        CollectorBackend::Mock(c) => (c.collect_devices(), true),
     }
 }
 

@@ -1,11 +1,15 @@
-import {
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-  type MouseEvent,
-} from "react";
+import { useState, type MouseEvent } from "react";
 import { Check, Copy, Globe, Shield } from "lucide-react";
+import { Badge, type badgeVariants } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import type { VariantProps } from "class-variance-authority";
 
 export interface SegOption<T extends string> {
   id: T;
@@ -14,8 +18,8 @@ export interface SegOption<T extends string> {
 }
 
 /**
- * Canonical UniFi Segmented Control (.u5-capsule-seg)
- * Ported from imetn/homelab-os SegControl.tsx (MIT)
+ * Compact Segmented Control backed by Base UI Tabs (shadcn mira style).
+ * Full keyboard arrow navigation, ARIA roles, and 28px desktop / 36px mobile height.
  */
 export function SegmentedControl<T extends string>({
   options,
@@ -30,47 +34,34 @@ export function SegmentedControl<T extends string>({
   ariaLabel?: string;
   className?: string;
 }) {
-  const refs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    let target = idx;
-    if (e.key === "ArrowRight") target = (idx + 1) % options.length;
-    else if (e.key === "ArrowLeft") target = (idx - 1 + options.length) % options.length;
-    else if (e.key === "Home") target = 0;
-    else if (e.key === "End") target = options.length - 1;
-    else return;
-
-    e.preventDefault();
-    onChange(options[target].id);
-    refs.current[target]?.focus();
-  };
-
   return (
-    <div role="tablist" aria-label={ariaLabel} className={`u5-capsule-seg ${className}`}>
-      {options.map((opt, idx) => {
-        const active = opt.id === value;
-        return (
-          <button
+    <Tabs
+      value={value}
+      onValueChange={(next) => {
+        if (typeof next === "string") onChange(next as T);
+      }}
+      className={cn("inline-flex gap-0", className)}
+    >
+      <TabsList
+        aria-label={ariaLabel}
+        className="h-[var(--u5-ctrl-h)] w-full items-center gap-0.5 rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-pill-track p-0.5 group-data-horizontal/tabs:h-[var(--u5-ctrl-h)]"
+      >
+        {options.map((opt) => (
+          <TabsTrigger
             key={opt.id}
-            ref={(el) => {
-              refs.current[idx] = el;
-            }}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            tabIndex={active ? 0 : -1}
-            onClick={() => onChange(opt.id)}
-            onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={active ? "on" : ""}
+            value={opt.id}
+            className="h-full flex-1 rounded-[var(--u5-r-seg-thumb)] border-0 px-2.5 py-0 text-[12px] font-medium text-ink-2 shadow-none transition-all hover:text-ink data-active:bg-surface data-active:text-ink data-active:shadow-[var(--u5-shadow-seg)] dark:text-ink-2 dark:hover:text-ink dark:data-active:border-transparent dark:data-active:bg-surface dark:data-active:text-ink"
           >
             <span>{opt.label}</span>
             {opt.count !== undefined && (
-              <span className="u5-mono ml-1.5 text-[11px] opacity-65">{opt.count}</span>
+              <span className="ml-1 tabular-nums text-[11px] opacity-65">
+                {opt.count}
+              </span>
             )}
-          </button>
-        );
-      })}
-    </div>
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
   );
 }
 
@@ -84,32 +75,28 @@ export function StatusDot({
   pulse?: boolean;
   size?: "xs" | "sm" | "md";
 }) {
-  const colorVar =
+  const colorCls =
     tone === "ok"
-      ? "var(--u5-ok)"
+      ? "bg-ok"
       : tone === "warn"
-        ? "var(--u5-warn)"
+        ? "bg-warn"
         : tone === "bad"
-          ? "var(--u5-bad)"
+          ? "bg-bad"
           : tone === "blue"
-            ? "var(--u5-blue)"
-            : "var(--u5-offline)";
+            ? "bg-blue"
+            : "bg-offline";
 
   const dim = size === "xs" ? "h-1.5 w-1.5" : size === "md" ? "h-2.5 w-2.5" : "h-2 w-2";
 
   return (
-    <span className={`relative inline-flex shrink-0 items-center justify-center ${dim}`}>
+    <span className={cn("relative inline-flex shrink-0 items-center justify-center", dim)}>
       {pulse && (
         <span
           aria-hidden="true"
-          className="status-pulse-ring absolute inset-0 rounded-full"
-          style={{ backgroundColor: colorVar }}
+          className={cn("status-pulse-ring absolute inset-0 rounded-full", colorCls)}
         />
       )}
-      <span
-        className={`relative inline-block rounded-full ${dim}`}
-        style={{ backgroundColor: colorVar }}
-      />
+      <span className={cn("relative inline-block rounded-full", dim, colorCls)} />
     </span>
   );
 }
@@ -124,7 +111,7 @@ export function BrandMark({ size = 23 }: { size?: number }) {
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      className="text-[var(--u5-ink-2)]"
+      className="text-ink-2"
       aria-label="OPNsense OS"
     >
       <path
@@ -222,43 +209,38 @@ export function GatewayVendorIcon({
     );
   }
   if (lower.includes("wan") || lower.includes("pppoe") || lower.includes("gpon")) {
-    return <Globe size={size} strokeWidth={1.8} className="shrink-0 text-[var(--u5-ink-2)]" />;
+    return <Globe size={size} strokeWidth={1.8} className="shrink-0 text-ink-2" />;
   }
   if (source === "tcp_probe") {
-    return <Globe size={size} strokeWidth={1.8} className="shrink-0 text-[var(--u5-blue)]" />;
+    return <Globe size={size} strokeWidth={1.8} className="shrink-0 text-blue" />;
   }
-  return <Shield size={size} strokeWidth={1.8} className="shrink-0 text-[var(--u5-ok)]" />;
+  return <Shield size={size} strokeWidth={1.8} className="shrink-0 text-ok" />;
 }
 
-/** Semantic VLAN / Interface Pill */
+/** Semantic VLAN / Interface Pill backed by shadcn Badge */
 export function VlanPill({ label }: { label: string }) {
   const upper = label.toUpperCase();
-  let style: CSSProperties = {
-    backgroundColor: "var(--u5-subtle)",
-    color: "var(--u5-ink-2)",
-  };
-  if (upper === "WAN" || upper === "GPON") {
-    style = { backgroundColor: "var(--u5-blue-soft)", color: "var(--u5-blue)" };
+  let variant: VariantProps<typeof badgeVariants>["variant"] = "subtle";
+  if (upper === "WAN" || upper === "GPON" || upper.includes("PROTON") || upper === "TLSCL") {
+    variant = "blue";
   } else if (upper === "LAN") {
-    style = { backgroundColor: "var(--u5-ok-soft)", color: "var(--u5-ok)" };
+    variant = "ok";
   } else if (upper === "NAS") {
-    style = { backgroundColor: "var(--u5-cyan-soft)", color: "var(--u5-cyan)" };
+    variant = "cyan";
   } else if (upper === "PRXMX" || upper.includes("PROX")) {
-    style = { backgroundColor: "var(--u5-warn-soft)", color: "var(--u5-warn)" };
+    variant = "warn";
   } else if (upper === "IOT") {
-    style = { backgroundColor: "var(--u5-purple-soft)", color: "var(--u5-purple)" };
-  } else if (upper.includes("PROTON") || upper === "TLSCL") {
-    style = { backgroundColor: "var(--u5-blue-soft)", color: "var(--u5-blue)" };
+    variant = "purple";
   }
 
   return (
-    <span className="u5-badge u5-mono" style={style}>
+    <Badge variant={variant} className="tabular-nums">
       {label}
-    </span>
+    </Badge>
   );
 }
 
-/** 1-Click Copy Button */
+/** 1-Click Copy Button backed by shadcn Button + Base UI Tooltip */
 export function CopyButton({
   value,
   label = "Copy",
@@ -278,14 +260,22 @@ export function CopyButton({
   };
 
   return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      aria-label={label}
-      title={copied ? "Copied" : label}
-      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--u5-ink-3)] transition hover:bg-[var(--u5-hover)] hover:text-[var(--u5-blue)]"
-    >
-      {copied ? <Check size={13} className="text-[var(--u5-ok)]" /> : <Copy size={13} />}
-    </button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={handleCopy}
+            aria-label={label}
+            className="text-ink-3 hover:bg-hover hover:text-blue"
+          />
+        }
+      >
+        {copied ? <Check className="text-ok" /> : <Copy />}
+      </TooltipTrigger>
+      <TooltipContent side="top">{copied ? "Copied" : label}</TooltipContent>
+    </Tooltip>
   );
 }

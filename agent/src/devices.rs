@@ -479,7 +479,7 @@ pub async fn collect_devices(
     leases_path: &str,
     iface_map: &HashMap<String, String>,
     oui_map: &HashMap<String, String>,
-) -> Vec<DeviceInfo> {
+) -> (Vec<DeviceInfo>, bool) {
     let leases = tokio::fs::read_to_string(leases_path)
         .await
         .map(|s| parse_dnsmasq_leases(&s))
@@ -492,8 +492,7 @@ pub async fn collect_devices(
         .await
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| parse_arp_an(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+        .map(|o| parse_arp_an(&String::from_utf8_lossy(&o.stdout)));
 
     let ndp_bin = resolve_command_path(None, &["/usr/sbin/ndp"], "ndp");
     let ndp = Command::new(&ndp_bin)
@@ -502,10 +501,18 @@ pub async fn collect_devices(
         .await
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| parse_ndp_an(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+        .map(|o| parse_ndp_an(&String::from_utf8_lossy(&o.stdout)));
 
-    merge_devices(&leases, &arp, &ndp, iface_map, oui_map)
+    (
+        merge_devices(
+            &leases,
+            arp.as_deref().unwrap_or_default(),
+            ndp.as_deref().unwrap_or_default(),
+            iface_map,
+            oui_map,
+        ),
+        arp.is_some() && ndp.is_some(),
+    )
 }
 
 #[cfg(test)]
