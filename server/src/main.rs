@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use opnsense_server::{build_router, create_state, ServerConfig};
@@ -56,10 +57,13 @@ async fn main() {
         "opnsense-server listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("server exited with error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("server exited with error");
 
     let _ = flush_stop_tx.send(true);
     let _ = flush_task.await;

@@ -49,7 +49,11 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     let server_app = app.clone();
     let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, server_app).await;
+        let _ = axum::serve(
+            listener,
+            server_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     // 1. Fetch server public key from /api/transport
@@ -159,6 +163,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
                 {
                     if let Some(p) = ts.pending_agents.first() {
                         assert_eq!(p.hostname.as_deref(), Some("opnsense.local"));
+                        assert_eq!(p.remote_addr.as_deref(), Some("127.0.0.1"));
                         pending_pubkey = Some(p.pubkey.clone());
                     }
                 }
@@ -295,6 +300,10 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
         Some(pending_pubkey.as_str())
     );
     assert!(st_transport.active_agent_fingerprint.is_some());
+    assert_eq!(st_transport.adopted_agents.len(), 1);
+    assert!(st_transport.adopted_agents[0].connected);
+    assert!(st_transport.adopted_agents[0].adopted_at_ms > 0);
+    assert!(st_transport.adopted_agents[0].last_seen_ms.is_some());
 
     let hist_resp = app
         .clone()
@@ -450,7 +459,11 @@ async fn noise_ik_chunked_large_payload_over_64kib_ws() {
     let addr = listener.local_addr().unwrap();
     let server_app = app.clone();
     let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, server_app).await;
+        let _ = axum::serve(
+            listener,
+            server_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     let (mut ws, _) = connect_async(format!("ws://{addr}/ws/agent")).await.unwrap();
@@ -548,7 +561,11 @@ async fn noise_ik_rejects_wrong_server_pubkey_tampered_ciphertext_replay_and_pla
     let addr = listener.local_addr().unwrap();
     let server_app = app.clone();
     let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, server_app).await;
+        let _ = axum::serve(
+            listener,
+            server_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     let ws_url = format!("ws://{addr}/ws/agent");
@@ -682,6 +699,8 @@ async fn spa_fallback_serves_index_html_and_assets() {
         "/interfaces",
         "/interfaces?iface=WAN",
         "/gateways",
+        "/settings",
+        "/settings?tab=paired-devices",
         "/unknown/path",
     ] {
         let resp = app

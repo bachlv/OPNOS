@@ -234,6 +234,65 @@
     flex-shrink: 0;
   }
 
+  /* Settings Left Sidebar Navigation Item (Exact HomeLab OS SettingsV5) */
+  .u5-side-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: var(--u5-r-sm);
+    font-size: var(--u5-fs-sm);
+    line-height: 1.35;
+    color: var(--u5-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 130ms ease, color 130ms ease;
+  }
+
+  .u5-side-item > svg {
+    flex-shrink: 0;
+    display: block;
+  }
+
+  .u5-side-item:hover {
+    background: var(--u5-hover);
+  }
+
+  .u5-side-item.active {
+    background: var(--u5-selected);
+    color: var(--u5-blue);
+    font-weight: 500;
+  }
+
+  /* Compact Form Input (Exact HomeLab OS) */
+  .u5-input {
+    width: 100%;
+    min-width: 0;
+    height: var(--u5-ctrl-h);
+    padding: 0 10px;
+    border: 1px solid var(--u5-border);
+    border-radius: var(--u5-r-ctrl);
+    background: var(--u5-surface);
+    color: var(--u5-ink);
+    font-size: var(--u5-fs-sm);
+    outline: none;
+    transition: border-color 140ms ease;
+  }
+
+  .u5-input::placeholder {
+    color: var(--u5-ink-3);
+  }
+
+  .u5-input:focus {
+    border-color: var(--u5-blue);
+  }
+
+  .u5-input:disabled {
+    opacity: 0.5;
+  }
+
   /* Whisper Borderless Tables (ZERO outer box border!) */
   .u5-tbl,
   .u5-table {
@@ -448,6 +507,15 @@
     padding: 0;
   }
 
+  .u5-btn-primary {
+    background: var(--u5-blue);
+    color: #ffffff;
+  }
+
+  .u5-btn-primary:hover:not(:disabled) {
+    background: var(--u5-blue-hover);
+  }
+
   .u5-btn-secondary {
     background: var(--u5-surface);
     color: var(--u5-ink);
@@ -456,6 +524,35 @@
 
   .u5-btn-secondary:hover:not(:disabled) {
     background: var(--u5-hover);
+  }
+
+  .u5-btn-danger {
+    background: var(--u5-surface);
+    color: var(--u5-bad);
+    border: 1px solid color-mix(in srgb, var(--u5-bad) 32%, transparent);
+  }
+
+  .u5-btn-danger:hover:not(:disabled) {
+    background: var(--u5-bad-soft);
+  }
+
+  .u5-btn-danger-solid {
+    background: var(--u5-bad);
+    color: #ffffff;
+  }
+
+  .u5-btn-danger-solid:hover:not(:disabled) {
+    background: var(--u5-bad-hover);
+  }
+
+  .u5-btn-ghost {
+    color: var(--u5-ink-2);
+    background: transparent;
+  }
+
+  .u5-btn-ghost:hover:not(:disabled) {
+    background: var(--u5-hover);
+    color: var(--u5-ink);
   }
 
   /* Swap loading dim */
@@ -527,7 +624,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    width: min(350px, calc(100vw - 32px));
+    width: min(370px, calc(100vw - 32px));
     height: 56px;
     padding: 5px 6px;
     border-radius: 999px;
@@ -536,6 +633,17 @@
     box-shadow: 0 12px 34px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.05);
     -webkit-backdrop-filter: blur(16px) saturate(180%);
     backdrop-filter: blur(16px) saturate(180%);
+  }
+
+  .u5-m-dock-badge {
+    position: absolute;
+    top: 9px;
+    right: calc(50% - 14px);
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--u5-blue);
+    border: 1.5px solid var(--u5-surface);
   }
 
   .dark .u5-m-dock-pill {

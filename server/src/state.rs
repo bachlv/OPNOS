@@ -556,9 +556,18 @@ impl AppState {
     }
 
     pub async fn mark_agent_disconnected(&self, conn_id: u64) {
+        let now_ms = now_unix_ms();
         let broadcast_data = {
             let mut st = self.inner.write().await;
             if st.active_conn_id == conn_id {
+                if let Some(pk) = st.active_agent_pubkey.clone() {
+                    if let Some(rec) = st.adopted_agents.get_mut(&pk) {
+                        rec.last_seen_ms = Some(now_ms);
+                    }
+                    if let Some(meta) = st.env_agent_meta.get_mut(&pk) {
+                        meta.2 = now_ms;
+                    }
+                }
                 st.agent_connected = false;
                 st.active_agent_pubkey = None;
                 st.active_agent_cancel = None;
@@ -577,15 +586,27 @@ impl AppState {
     }
 
     pub async fn handle_hello(&self, hello: HelloPayload) {
-        let transport = {
+        let (transport, row_to_persist) = {
             let mut st = self.inner.write().await;
             st.hello = Some(hello.clone());
+            let mut row_to_persist = None;
             if let Some(pk) = st.active_agent_pubkey.clone() {
                 let now_ms = now_unix_ms();
                 if let Some(rec) = st.adopted_agents.get_mut(&pk) {
+                    let meta_changed = rec.hostname.as_deref() != Some(hello.hostname.as_str())
+                        || rec.agent_version.as_deref() != Some(hello.agent_version.as_str());
                     rec.hostname = Some(hello.hostname.clone());
                     rec.agent_version = Some(hello.agent_version.clone());
                     rec.last_seen_ms = Some(now_ms);
+                    if meta_changed {
+                        row_to_persist = Some(AdoptedAgentRow {
+                            pubkey: rec.pubkey.clone(),
+                            fingerprint: rec.fingerprint.clone(),
+                            hostname: rec.hostname.clone(),
+                            agent_version: rec.agent_version.clone(),
+                            adopted_at_ms: rec.adopted_at_ms,
+                        });
+                    }
                 }
                 if self.env_allowed_pubkeys.contains(&pk) {
                     st.env_agent_meta.insert(
@@ -598,8 +619,12 @@ impl AppState {
                     );
                 }
             }
-            self.build_transport_status(&st)
+            (self.build_transport_status(&st), row_to_persist)
         };
+        if let Some(row) = row_to_persist {
+            let db = self.db.clone();
+            let _ = tokio::task::spawn_blocking(move || db.upsert_adopted_agent(&row)).await;
+        }
         let _ = self.live_tx.send(LiveFrame::AgentStatus {
             connected: true,
             hello: Some(hello),
@@ -615,6 +640,14 @@ impl AppState {
             let mut st = self.inner.write().await;
             st.latest_tick = Some(tick.clone());
             st.last_tick_received_ms = Some(now_ms);
+            if let Some(pk) = st.active_agent_pubkey.clone() {
+                if let Some(rec) = st.adopted_agents.get_mut(&pk) {
+                    rec.last_seen_ms = Some(now_ms);
+                }
+                if let Some(meta) = st.env_agent_meta.get_mut(&pk) {
+                    meta.2 = now_ms;
+                }
+            }
             if st.ring.len() >= RING_CAPACITY {
                 st.ring.pop_front();
             }

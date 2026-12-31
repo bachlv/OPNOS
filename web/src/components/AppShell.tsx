@@ -8,6 +8,7 @@ import {
   Network,
   Pause,
   Play,
+  Settings,
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
@@ -15,7 +16,7 @@ import { formatMemGbPair } from "../format";
 import type { HelloPayload, SystemSnapshot, TransportStatus } from "../types";
 import { BrandMark, HalfMoonIcon, StatusDot } from "./ui/Primitives";
 
-export type NavSection = "overview" | "interfaces" | "gateways" | "clients";
+export type NavSection = "overview" | "interfaces" | "gateways" | "clients" | "settings";
 
 interface NavItem {
   id: NavSection;
@@ -23,12 +24,20 @@ interface NavItem {
   icon: LucideIcon;
 }
 
-const NAV_ITEMS: NavItem[] = [
+const PRIMARY_NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Overview", icon: Home },
   { id: "interfaces", label: "Interfaces", icon: Network },
   { id: "gateways", label: "Gateways", icon: Globe },
   { id: "clients", label: "Clients", icon: Laptop },
 ];
+
+const SETTINGS_NAV_ITEM: NavItem = {
+  id: "settings",
+  label: "Settings",
+  icon: Settings,
+};
+
+const ALL_NAV_ITEMS: NavItem[] = [...PRIMARY_NAV_ITEMS, SETTINGS_NAV_ITEM];
 
 interface AppShellProps {
   activeSection: NavSection;
@@ -85,7 +94,7 @@ export function AppShell({
   }, [activeSection]);
 
   const isLive = wsConnected && agentConnected;
-  const activeItem = NAV_ITEMS.find((item) => item.id === activeSection) ?? NAV_ITEMS[0];
+  const activeItem = ALL_NAV_ITEMS.find((item) => item.id === activeSection) ?? PRIMARY_NAV_ITEMS[0];
   const cpuStr = system ? `${system.cpu_total_pct.toFixed(1)}%` : "";
   const memStr =
     system && system.mem_total_bytes > 0
@@ -209,7 +218,7 @@ export function AppShell({
         </div>
       )}
 
-      {pendingAgents.length > 0 && (
+      {pendingAgents.length > 0 && activeSection !== "settings" && (
         <div
           role="status"
           className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-[var(--u5-hairline)] bg-[var(--u5-blue-soft)] px-4 py-1.5 text-[length:var(--u5-fs-sm)] text-[var(--u5-ink)]"
@@ -236,6 +245,13 @@ export function AppShell({
               >
                 Dismiss
               </button>
+              <button
+                type="button"
+                onClick={() => onSelectSection("settings")}
+                className="text-[11px] font-medium text-[var(--u5-blue)] transition hover:underline cursor-pointer"
+              >
+                Manage
+              </button>
             </div>
           ))}
         </div>
@@ -244,7 +260,7 @@ export function AppShell({
       {/* ==================== SHELL BODY (50px Slim Left Rail + Main Workspace) ==================== */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="u5-rail hidden md:flex" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
+          {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -261,6 +277,29 @@ export function AppShell({
               </button>
             );
           })}
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            onClick={() => onSelectSection("settings")}
+            title={
+              pendingAgents.length > 0
+                ? `Settings (${pendingAgents.length} pending adoption)`
+                : "Settings"
+            }
+            aria-label="Settings"
+            aria-current={activeSection === "settings" ? "page" : undefined}
+            className={`u5-rail-btn relative ${activeSection === "settings" ? "on" : ""}`}
+          >
+            <Settings size={18} strokeWidth={activeSection === "settings" ? 2 : 1.7} />
+            {pendingAgents.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--u5-blue)]"
+              />
+            )}
+          </button>
         </aside>
 
         {/* Main Scroll Container */}
@@ -284,9 +323,10 @@ export function AppShell({
       {/* ==================== MOBILE FLOATING BOTTOM DOCK ==================== */}
       <nav aria-label="Mobile navigation" className="u5-m-dock-wrap md:hidden">
         <div role="tablist" className="u5-m-dock-pill">
-          {NAV_ITEMS.map((item) => {
+          {ALL_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
+            const showPendingDot = item.id === "settings" && pendingAgents.length > 0;
             return (
               <button
                 key={item.id}
@@ -300,6 +340,7 @@ export function AppShell({
                 title={item.label}
               >
                 <Icon size={19} strokeWidth={active ? 2.1 : 1.75} />
+                {showPendingDot && <span aria-hidden="true" className="u5-m-dock-badge" />}
               </button>
             );
           })}

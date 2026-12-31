@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { NavSection } from "../components/AppShell";
-import type { ClientDetailTab } from "../types";
+import type { ClientDetailTab, SettingsTab } from "../types";
 
 export interface AppRoute {
   section: NavSection;
@@ -8,6 +8,7 @@ export interface AppRoute {
   mac?: string;
   zone?: string;
   tab?: ClientDetailTab;
+  settingsTab?: SettingsTab;
 }
 
 const SECTION_PATHS: Record<NavSection, string> = {
@@ -15,6 +16,7 @@ const SECTION_PATHS: Record<NavSection, string> = {
   interfaces: "/interfaces",
   gateways: "/gateways",
   clients: "/clients",
+  settings: "/settings",
 };
 
 const SECTION_TITLES: Record<NavSection, string> = {
@@ -22,7 +24,19 @@ const SECTION_TITLES: Record<NavSection, string> = {
   interfaces: "Interfaces — OPNsense OS",
   gateways: "Gateways — OPNsense OS",
   clients: "Clients — OPNsense OS",
+  settings: "Settings — OPNsense OS",
 };
+
+function parseSettingsTab(raw?: string): { tab: SettingsTab; canonicalize: boolean } {
+  switch (raw) {
+    case "paired-devices":
+      return { tab: "paired-devices", canonicalize: false };
+    case "general":
+      return { tab: "general", canonicalize: false };
+    default:
+      return { tab: "paired-devices", canonicalize: true };
+  }
+}
 
 function parseLocation(loc: Location): {
   route: AppRoute;
@@ -54,6 +68,14 @@ function parseLocation(loc: Location): {
       };
     case "/devices":
       return { route: { section: "clients", mac, zone, tab: mac ? tab : undefined }, unknownPath: false, canonicalize: true };
+    case "/settings": {
+      const parsed = parseSettingsTab(rawTab);
+      return {
+        route: { section: "settings", settingsTab: parsed.tab },
+        unknownPath: false,
+        canonicalize: parsed.canonicalize,
+      };
+    }
     default:
       return { route: { section: "overview" }, unknownPath: true, canonicalize: false };
   }
@@ -74,6 +96,9 @@ export function buildRouteUrl(route: AppRoute): string {
   }
   if (route.section === "clients" && route.mac && route.tab === "activity") {
     params.set("tab", "activity");
+  }
+  if (route.section === "settings") {
+    params.set("tab", route.settingsTab ?? "paired-devices");
   }
 
   const query = params.toString();

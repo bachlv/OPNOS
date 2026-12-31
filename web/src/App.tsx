@@ -6,15 +6,23 @@ import { GatewaysView } from "./components/GatewaysView";
 import { InterfacesView } from "./components/InterfacesView";
 import { N150Defs } from "./components/N150Defs";
 import { OverviewView } from "./components/OverviewView";
+import { SettingsView } from "./components/SettingsView";
 import { useRouter } from "./hooks/useRouter";
 import { useTelemetry } from "./hooks/useTelemetry";
-import type { ClientDetailTab, DeviceInfo } from "./types";
+import type { ClientDetailTab, DeviceInfo, SettingsTab, ThemePreference } from "./types";
 
-function getInitialDark(): boolean {
+function getInitialThemePref(): ThemePreference {
   try {
     const saved = window.localStorage.getItem("opnsense-os-theme");
-    if (saved === "dark") return true;
-    if (saved === "light") return false;
+    if (saved === "dark" || saved === "light" || saved === "system") return saved;
+    return "system";
+  } catch {
+    return "system";
+  }
+}
+
+function getSystemPrefersDark(): boolean {
+  try {
     return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
   } catch {
     return true;
@@ -22,11 +30,21 @@ function getInitialDark(): boolean {
 }
 
 export function App() {
-  const [dark, setDark] = useState<boolean>(getInitialDark);
+  const [themePref, setThemePref] = useState<ThemePreference>(getInitialThemePref);
+  const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
+  const dark = themePref === "system" ? systemDark : themePref === "dark";
   const { route, navigate } = useRouter();
   const [overviewIface, setOverviewIface] = useState<string>("pppoe0");
 
   const telemetry = useTelemetry();
+
+  useEffect(() => {
+    const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mql) return;
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -38,11 +56,11 @@ export function App() {
       meta.setAttribute("content", dark ? "#0d0e11" : isDesktop ? "#ffffff" : "#f4f5f7");
     }
     try {
-      window.localStorage.setItem("opnsense-os-theme", dark ? "dark" : "light");
+      window.localStorage.setItem("opnsense-os-theme", themePref);
     } catch {
       // ignore storage errors
     }
-  }, [dark]);
+  }, [dark, themePref]);
 
   const interfaces = telemetry.latestTick?.interfaces ?? [];
   const gateways = telemetry.latestTick?.gateways ?? [];
@@ -75,7 +93,18 @@ export function App() {
 
   const handleSelectSection = useCallback(
     (nextSection: NavSection) => {
-      navigate({ section: nextSection });
+      if (nextSection === "settings") {
+        navigate({ section: "settings", settingsTab: "paired-devices" });
+      } else {
+        navigate({ section: nextSection });
+      }
+    },
+    [navigate],
+  );
+
+  const handleSelectSettingsTab = useCallback(
+    (tab: SettingsTab) => {
+      navigate({ section: "settings", settingsTab: tab });
     },
     [navigate],
   );
@@ -177,8 +206,8 @@ export function App() {
         paused={telemetry.paused}
         onTogglePaused={telemetry.togglePaused}
         dark={dark}
-        onToggleTheme={() => setDark((d) => !d)}
-        fullBleed={route.section === "overview"}
+        onToggleTheme={() => setThemePref(dark ? "light" : "dark")}
+        fullBleed={route.section === "overview" || route.section === "settings"}
       >
         {route.section === "overview" && (
           <OverviewView
@@ -201,6 +230,7 @@ export function App() {
             onOpenGateways={() => handleSelectSection("gateways")}
             onOpenDevices={handleOpenClients}
             onSelectDevice={handleSelectClient}
+            onOpenSettings={() => handleSelectSettingsTab("paired-devices")}
           />
         )}
 
@@ -244,6 +274,26 @@ export function App() {
               onSelectDevice={handleSelectClient}
             />
           ))}
+
+        {route.section === "settings" && (
+          <SettingsView
+            activeTab={route.settingsTab ?? "paired-devices"}
+            onSelectTab={handleSelectSettingsTab}
+            transport={telemetry.transport}
+            hello={telemetry.hello}
+            system={telemetry.latestTick?.system ?? null}
+            agentConnected={telemetry.agentConnected}
+            wsConnected={telemetry.wsConnected}
+            paused={telemetry.paused}
+            onTogglePaused={telemetry.togglePaused}
+            themePref={themePref}
+            onChangeThemePref={setThemePref}
+            onAdoptAgent={telemetry.adoptAgent}
+            onDismissPendingAgent={telemetry.dismissPendingAgent}
+            onRevokeAgent={telemetry.revokeAgent}
+            onRefreshTransport={telemetry.refreshTransport}
+          />
+        )}
       </AppShell>
     </>
   );

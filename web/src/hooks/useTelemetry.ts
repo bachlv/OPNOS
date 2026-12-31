@@ -60,6 +60,8 @@ export interface TelemetryState {
   transport: TransportStatus | null;
   adoptAgent: (pubkey: string, hostname?: string) => Promise<boolean>;
   dismissPendingAgent: (pubkey: string) => Promise<boolean>;
+  revokeAgent: (pubkey: string) => Promise<{ ok: boolean; error?: string }>;
+  refreshTransport: () => Promise<void>;
   devices: DeviceInfo[];
   devicesTsMs: number | null;
   /** Always-live 2m rolling buffer updated on every WebSocket tick */
@@ -187,6 +189,44 @@ export function useTelemetry(): TelemetryState {
       return true;
     } catch {
       return false;
+    }
+  }, []);
+
+  const revokeAgent = useCallback(async (pubkey: string) => {
+    try {
+      const res = await fetch("/api/agents/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pubkey }),
+      });
+      if (!res.ok) {
+        let message = `Revoke failed (${res.status})`;
+        try {
+          const errBody = await res.json();
+          if (typeof errBody?.error === "string" && errBody.error.trim()) {
+            message = errBody.error;
+          }
+        } catch {
+          // ignore non-json error body
+        }
+        return { ok: false, error: message };
+      }
+      const updated: TransportStatus = await res.json();
+      setTransport(updated);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Network error while revoking agent" };
+    }
+  }, []);
+
+  const refreshTransport = useCallback(async () => {
+    try {
+      const res = await fetch("/api/transport");
+      if (!res.ok) return;
+      const updated: TransportStatus = await res.json();
+      setTransport(updated);
+    } catch {
+      // ignore transient network failure
     }
   }, []);
 
@@ -426,6 +466,8 @@ export function useTelemetry(): TelemetryState {
     transport,
     adoptAgent,
     dismissPendingAgent,
+    revokeAgent,
+    refreshTransport,
     devices,
     devicesTsMs,
     liveHistory,

@@ -63,6 +63,7 @@ interface OverviewViewProps {
   onOpenGateways: () => void;
   onOpenDevices: (zone?: string) => void;
   onSelectDevice: (device: DeviceInfo) => void;
+  onOpenSettings: () => void;
 }
 
 export function OverviewView({
@@ -85,6 +86,7 @@ export function OverviewView({
   onOpenGateways,
   onOpenDevices,
   onSelectDevice,
+  onOpenSettings,
 }: OverviewViewProps) {
   const [sidebarTab, setSidebarTab] = useState<"wan" | "vpn">("wan");
   const [copiedServerKey, setCopiedServerKey] = useState(false);
@@ -684,21 +686,32 @@ export function OverviewView({
                   Agent Transport
                 </span>
               </div>
-              <span
-                className="u5-mono text-[length:var(--u5-fs-xs)] font-medium"
-                style={{
-                  color:
-                    agentConnected && transport.encrypted
-                      ? "var(--u5-ok)"
-                      : "var(--u5-ink-3)",
-                }}
-                title={transport.protocol}
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="text-[length:var(--u5-fs-sm)] font-medium text-[var(--u5-blue)] hover:underline cursor-pointer"
+                title={`Manage Paired Devices (${transport.protocol})`}
               >
-                {agentConnected && transport.encrypted ? "Noise_IK" : "Waiting"}
-              </span>
+                Manage
+              </button>
             </div>
 
             <div className="flex flex-col text-[length:var(--u5-fs-xs)]">
+              <div className="flex items-center justify-between gap-2 py-[2px]">
+                <span className="text-[var(--u5-ink-3)]">Protocol</span>
+                <span
+                  className="u5-mono font-medium"
+                  style={{
+                    color:
+                      agentConnected && transport.encrypted
+                        ? "var(--u5-ok)"
+                        : "var(--u5-ink-3)",
+                  }}
+                  title={transport.protocol}
+                >
+                  {agentConnected && transport.encrypted ? "Noise_IK" : "Waiting"}
+                </span>
+              </div>
               <div className="flex items-center justify-between gap-2 py-[2px]">
                 <span className="text-[var(--u5-ink-3)]">Server key</span>
                 <button

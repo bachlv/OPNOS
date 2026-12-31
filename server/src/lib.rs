@@ -2,12 +2,13 @@ pub mod db;
 pub mod state;
 
 use std::borrow::Cow;
+use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -163,6 +164,7 @@ pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, String> {
 async fn ws_agent_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     if headers.contains_key(header::AUTHORIZATION) {
@@ -174,7 +176,8 @@ async fn ws_agent_handler(
         .or_else(|| headers.get("x-real-ip"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| peer.map(|ConnectInfo(addr)| addr.ip().to_string()));
 
     ws.on_upgrade(move |socket| handle_agent_socket(state, socket, remote_addr))
         .into_response()

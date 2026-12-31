@@ -136,6 +136,10 @@ export interface ClientHistoryResponse {
 
 export type ClientDetailTab = "overview" | "activity";
 
+export type SettingsTab = "paired-devices" | "general";
+
+export type ThemePreference = "light" | "dark" | "system";
+
 export type ConnectionAction = "vpn" | "direct" | "local" | string;
 
 export interface ActiveConnection {
