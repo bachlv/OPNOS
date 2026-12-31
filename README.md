@@ -27,9 +27,9 @@ OPNsense stays fast because the agent never shells out on its 1-second hot path,
 OPNsense (FreeBSD amd64)                                      Server (Linux x86_64 / Docker)
 ┌──────────────────────────────────────────┐                  ┌────────────────────────────────────────────┐
 │ opnsense-agent (static Rust binary)      │   WebSocket +    │ opnsense-server (Axum + SQLite WAL + SPA)  │
-│ • sysctl / getifaddrs (zero-fork 1s)     │ ──Bearer Auth──▶ │ • 3,600-sample 1s in-memory ring buffer    │
-│ • dpinger Unix sockets + TCP WAN probes  │                  │ • Batched 10s SQLite rollups (7d retain)   │
-│ • dnsmasq + arp + ndp + OUI merger       │                  │ • /ws/live fan-out + REST API + React UI   │
+│ • sysctl / getifaddrs (zero-fork 1s)     │ ──Noise_IK E2E─▶ │ • 3,600-sample 1s in-memory ring buffer    │
+│ • dpinger Unix sockets + TCP WAN probes  │  (X25519/ChaCha) │ • Batched SQLite rollups (7d retain)       │
+│ • dnsmasq + arp + ndp + OUI + PF + DNS   │                  │ • /ws/live fan-out + REST API + React UI   │
 │ ~14 MB RAM · <0.1% CPU                   │                  │ ~18 MB RAM · zero external DB required     │
 └──────────────────────────────────────────┘                  └────────────────────────────────────────────┘
 ```
@@ -59,11 +59,12 @@ Missing optional components (such as `dpinger` sockets, `dnsmasq`, or the OUI da
 Try the full stack locally with synthetic data — no OPNsense box needed:
 
 ```sh
-# Terminal 1: Start the collector & API server
+# Terminal 1: Start the collector & API server (auto-generates ./dev-server.key and logs server_pubkey)
 make dev-server
 
-# Terminal 2: Start the mock agent (pre-seeds synthetic live telemetry)
-make dev-agent
+# Terminal 2: Start the mock agent pinned to the server's Base64 X25519 public key
+# (Then click "Adopt" in the UI banner or POST /api/agents/adopt)
+AGENT_SERVER_PUBKEY="<server_pubkey_from_terminal_1>" make dev-agent
 
 # Terminal 3: Start the Vite dev server (proxies /api and /ws to 127.0.0.1:8090)
 cd web && pnpm install && pnpm dev
@@ -94,27 +95,30 @@ Release artifacts are written to:
    ```sh
    docker build -f deploy/truenas/Dockerfile -t opnsense-os:latest .
    ```
-2. Create a local `.env` next to [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml) with a strong random `AGENT_TOKEN` (`openssl rand -hex 32`), adjust the bind IP / reverse proxy labels for your network, and start it:
+2. Adjust the bind IP / reverse proxy labels in [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml) for your network and start it:
    ```sh
    docker compose -f deploy/truenas/compose.yaml up -d
    ```
+3. On first boot, `opnsense-server` auto-generates a persistent static X25519 keypair in `/data/server.key` (`0600`) and prints its Base64 `server_pubkey` and short fingerprint in startup logs (also available at `GET /api/transport` and in the Overview sidebar).
 
 ### 4. Deploy the Agent (OPNsense / FreeBSD)
 
 1. Copy `target/x86_64-unknown-freebsd/release/opnsense-agent` to `/usr/local/bin/opnsense-agent` (`chmod 0755`).
-2. Copy [`deploy/opnsense/opnsense-os-agent.env.example`](deploy/opnsense/opnsense-os-agent.env.example) to `/usr/local/etc/opnsense-os-agent.env` (`chmod 0600`) and set `AGENT_SERVER_URL`, `AGENT_TOKEN`, and `INTERFACE_MAP`.
+2. Copy [`deploy/opnsense/opnsense-os-agent.env.example`](deploy/opnsense/opnsense-os-agent.env.example) to `/usr/local/etc/opnsense-os-agent.env` (`chmod 0600`) and set `AGENT_SERVER_URL`, `AGENT_SERVER_PUBKEY` (the server's Base64 X25519 public key), and `INTERFACE_MAP`.
 3. Install the `rc.d` daemon and OPNsense boot syshook:
    ```sh
    install -m 0755 deploy/opnsense/opnsense_os_agent.rc /usr/local/etc/rc.d/opnsense_os_agent
    install -m 0755 deploy/opnsense/96-opnsense-os-agent /usr/local/etc/rc.syshook.d/start/96-opnsense-os-agent
    /usr/local/etc/rc.d/opnsense_os_agent onestart
    ```
+4. On first start, `opnsense-agent` auto-generates `/usr/local/etc/opnsense-agent.key` (`0600`) and initiates a `Noise_IK` handshake. Click **Adopt** in the UI's "Ready to adopt" banner (or `POST /api/agents/adopt`, or pre-authorize via `ALLOWED_AGENT_PUBKEYS`) to start encrypted telemetry streaming.
 
 ## Security & Privacy
 
 - **Keep the dashboard private**: bind `opnsense-server` to your LAN or place it behind an authenticated reverse proxy / VPN (such as Tailscale or WireGuard). Never expose the console unauthenticated on the public internet.
-- **Agent authentication**: always set a strong random `AGENT_TOKEN` (`chmod 0600` on `/usr/local/etc/opnsense-os-agent.env`); `/ws/agent` enforces Bearer token auth whenever `AGENT_TOKEN` is set.
-- **Public-repo safety**: contributors and coding agents should follow [`AGENTS.md`](AGENTS.md) and run `./scripts/check-public-safe.sh --staged` (or `--tracked`) so no real IPs, tokens, `.env`, or `.db` files are ever committed.
+- **End-to-end encrypted agent transport (`Noise_IK_25519_ChaChaPoly_BLAKE2s`)**: `/ws/agent` requires a 1-RTT mutually authenticated Noise_IK handshake over WebSocket Binary frames with chunked framing for large payloads (>64 KiB). No plaintext tokens are transmitted in HTTP upgrade headers or query strings, and plaintext WebSocket frames, wrong server keys, tampered ciphertexts, replays, and unadopted agents are strictly rejected.
+- **UniFi-style agent adoption**: `opnsense-server` persists adopted agent public keys in SQLite (written only on adopt/revoke) and also supports `ALLOWED_AGENT_PUBKEYS` env pre-authorization. Unadopted agents appear in the UI/API for explicit one-click adoption before any telemetry is accepted.
+- **Public-repo safety**: contributors and coding agents should follow [`AGENTS.md`](AGENTS.md) and run `./scripts/check-public-safe.sh --staged` (or `--tracked`) so no real IPs, tokens, `.env`, `.key`, or `.db` files are ever committed.
 
 ## Development
 

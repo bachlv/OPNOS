@@ -220,6 +220,38 @@ export interface HistoryResponse {
 
 export type HistoryRange = "2m" | "15m" | "1h" | "6h" | "24h";
 
+export interface AdoptedAgentInfo {
+  pubkey: string;
+  fingerprint: string;
+  hostname?: string;
+  agent_version?: string;
+  source: "adopted" | "env" | string;
+  adopted_at_ms: number;
+  last_seen_ms?: number;
+  connected: boolean;
+}
+
+export interface PendingAgentInfo {
+  pubkey: string;
+  fingerprint: string;
+  hostname?: string;
+  agent_version?: string;
+  remote_addr?: string;
+  first_seen_ms: number;
+  last_seen_ms: number;
+}
+
+export interface TransportStatus {
+  protocol: string;
+  encrypted: boolean;
+  server_pubkey: string;
+  server_fingerprint: string;
+  active_agent_pubkey?: string;
+  active_agent_fingerprint?: string;
+  adopted_agents?: AdoptedAgentInfo[];
+  pending_agents?: PendingAgentInfo[];
+}
+
 export type LiveFrame =
   | {
       type: "snapshot";
@@ -229,6 +261,7 @@ export type LiveFrame =
       devices: DeviceInfo[];
       devices_ts_unix_ms: number | null;
       history: HistoryPoint[];
+      transport?: TransportStatus | null;
     }
   | ({ type: "tick" } & TickPayload)
   | ({ type: "devices" } & DevicesPayload)
@@ -239,4 +272,5 @@ export type LiveFrame =
       type: "agent_status";
       connected: boolean;
       hello: HelloPayload | null;
-    };
+    }
+  | ({ type: "transport_status" } & TransportStatus);

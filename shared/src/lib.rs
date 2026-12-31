@@ -1,3 +1,5 @@
+pub mod noise;
+
 use serde::{Deserialize, Serialize};
 
 /// Top-level WebSocket message sent from `opnsense-agent` to `opnsense-server`.
@@ -291,6 +293,64 @@ pub struct AllFlowsResponse {
     pub flows: Vec<ActiveConnection>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdoptedAgentInfo {
+    pub pubkey: String,
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// `"adopted"` (persisted in SQLite) or `"env"` (`ALLOWED_AGENT_PUBKEYS`).
+    pub source: String,
+    pub adopted_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_ms: Option<i64>,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingAgentInfo {
+    pub pubkey: String,
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_addr: Option<String>,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportStatus {
+    pub protocol: String,
+    pub encrypted: bool,
+    pub server_pubkey: String,
+    pub server_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_agent_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_agent_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted_agents: Vec<AdoptedAgentInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_agents: Vec<PendingAgentInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdoptAgentRequest {
+    pub pubkey: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RevokeAgentRequest {
+    pub pubkey: String,
+}
+
 // --- REST & Browser Live WS Types ---
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -298,6 +358,8 @@ pub struct HealthResponse {
     pub ok: bool,
     pub agent_connected: bool,
     pub last_tick_age_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -306,6 +368,8 @@ pub struct StatusResponse {
     pub last_tick_age_ms: Option<i64>,
     pub hello: Option<HelloPayload>,
     pub latest_tick: Option<TickPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<TransportStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,6 +456,8 @@ pub enum LiveFrame {
         devices: Vec<DeviceInfo>,
         devices_ts_unix_ms: Option<i64>,
         history: Vec<HistoryPoint>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transport: Option<TransportStatus>,
     },
     Tick(TickPayload),
     Devices(DevicesPayload),
@@ -406,6 +472,7 @@ pub enum LiveFrame {
         connected: bool,
         hello: Option<HelloPayload>,
     },
+    TransportStatus(TransportStatus),
 }
 
 #[cfg(test)]

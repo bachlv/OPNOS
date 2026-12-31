@@ -11,10 +11,15 @@ pub mod traffic;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
+use opnsense_shared::noise::{
+    decode_key_b64, pubkey_fingerprint, HandshakeMeta, NoiseInitiatorHandshake, NoiseTransport,
+    StaticKeypair, NOISE_PATTERN, WS_CLOSE_PENDING_ADOPTION, WS_REASON_PENDING_ADOPTION,
+};
 use opnsense_shared::{
     AgentEnvelope, ClientTrafficPayload, DeviceInfo, DevicesPayload, DnsQueryEvent, GatewayStatus,
     TickPayload,
@@ -23,11 +28,10 @@ use tokio::sync::{mpsc, watch, RwLock};
 use tokio::time::{interval, sleep};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 #[cfg(target_os = "freebsd")]
 use tracing::debug;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::config::AgentConfig;
 use crate::dns::{build_ip_mac_map, DnsResolverCache};
@@ -43,9 +47,53 @@ enum CollectorBackend {
     Mock(MockCollector),
 }
 
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+enum StreamError {
+    PendingAdoption,
+    Transport(String),
+}
+
 pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>) {
+    if !config.token.is_empty() {
+        warn!(
+            "AGENT_TOKEN is deprecated and never sent under Noise_IK mode; remove it from env and use AGENT_SERVER_PUBKEY"
+        );
+    }
+
+    let server_pubkey_bytes = match decode_key_b64(&config.server_pubkey) {
+        Ok(pk) => pk,
+        Err(err) => {
+            error!(
+                error = %err,
+                "AGENT_SERVER_PUBKEY is missing or invalid; refusing plaintext WebSocket fallback (set AGENT_SERVER_PUBKEY to the server Base64 X25519 public key)"
+            );
+            return;
+        }
+    };
+    let server_fingerprint = pubkey_fingerprint(&server_pubkey_bytes);
+
+    let (agent_keypair, generated) = match StaticKeypair::load_or_generate(Path::new(&config.key_path))
+    {
+        Ok(res) => res,
+        Err(err) => {
+            error!(
+                key_path = %config.key_path,
+                error = %err,
+                "failed to load or generate agent static X25519 keypair"
+            );
+            return;
+        }
+    };
+
     info!(
         server_url = %config.server_url,
+        protocol = NOISE_PATTERN,
+        key_path = %config.key_path,
+        key_generated = generated,
+        agent_pubkey = %agent_keypair.pubkey_b64(),
+        agent_fingerprint = %agent_keypair.fingerprint(),
+        server_fingerprint = %server_fingerprint,
         mock = config.mock_mode,
         ifaces = config.interfaces.len(),
         tick_ms = config.tick_interval_ms,
@@ -134,6 +182,9 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
 
         match connect_and_stream(
             &config,
+            &agent_keypair,
+            &server_pubkey_bytes,
+            &server_fingerprint,
             &mut backend,
             &probe_results,
             &oui_map,
@@ -141,6 +192,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
             &ip_mac_table,
             &mut dns_rx,
             &mut shutdown,
+            &mut backoff,
         )
         .await
         {
@@ -148,7 +200,25 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
                 // Clean shutdown requested
                 break;
             }
-            Err(err) => {
+            Err(StreamError::PendingAdoption) => {
+                let wait = backoff.min(Duration::from_secs(5));
+                warn!(
+                    agent_fingerprint = %agent_keypair.fingerprint(),
+                    agent_pubkey = %agent_keypair.pubkey_b64(),
+                    retry_secs = wait.as_secs(),
+                    "agent key is pending adoption on opnsense-server; adopt in UI or POST /api/agents/adopt"
+                );
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    _ = sleep(wait) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(5));
+            }
+            Err(StreamError::Transport(err)) => {
                 warn!(error = %err, retry_secs = backoff.as_secs(), "agent connection lost; reconnecting");
                 tokio::select! {
                     _ = shutdown.changed() => {
@@ -178,6 +248,9 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
 #[allow(unused_variables, clippy::too_many_arguments)]
 async fn connect_and_stream(
     config: &AgentConfig,
+    agent_keypair: &StaticKeypair,
+    server_pubkey: &[u8; 32],
+    server_fingerprint: &str,
     backend: &mut CollectorBackend,
     probe_results: &Arc<RwLock<Vec<GatewayStatus>>>,
     oui_map: &std::collections::HashMap<String, String>,
@@ -185,42 +258,121 @@ async fn connect_and_stream(
     ip_mac_table: &Arc<RwLock<HashMap<IpAddr, String>>>,
     dns_rx: &mut mpsc::Receiver<Vec<DnsQueryEvent>>,
     shutdown: &mut watch::Receiver<bool>,
-) -> Result<(), String> {
-    let mut request = config
+    backoff: &mut Duration,
+) -> Result<(), StreamError> {
+    // Strictly no Authorization header or token query string under Noise_IK mode.
+    let request = config
         .server_url
         .as_str()
         .into_client_request()
-        .map_err(|e| format!("invalid server URL: {e}"))?;
+        .map_err(|e| StreamError::Transport(format!("invalid server URL: {e}")))?;
 
-    if !config.token.is_empty() {
-        let header_val = HeaderValue::from_str(&format!("Bearer {}", config.token))
-            .map_err(|e| format!("invalid AGENT_TOKEN header value: {e}"))?;
-        request.headers_mut().insert("Authorization", header_val);
-    }
-
-    let (ws_stream, _) = tokio::time::timeout(Duration::from_secs(10), connect_async(request))
+    let (ws_stream, _) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect_async(request))
         .await
-        .map_err(|_| "WebSocket connect timed out".to_string())?
-        .map_err(|e| format!("WebSocket connect failed: {e}"))?;
-
-    info!(url = %config.server_url, "connected to opnsense-server");
+        .map_err(|_| StreamError::Transport("WebSocket connect timed out".to_string()))?
+        .map_err(|e| StreamError::Transport(format!("WebSocket connect failed: {e}")))?;
 
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
-    // 1. Send Hello immediately
+    // Collect Hello upfront so we can send minimal non-sensitive metadata (hostname/version) in msg 1.
     let hello = match backend {
         #[cfg(target_os = "freebsd")]
         CollectorBackend::FreeBsd(c) => c.collect_hello(),
         CollectorBackend::Mock(c) => c.collect_hello(),
     };
-    send_envelope(&mut ws_tx, &AgentEnvelope::Hello(hello)).await?;
+    let meta = HandshakeMeta {
+        hostname: Some(hello.hostname.clone()),
+        agent_version: Some(hello.agent_version.clone()),
+    };
+
+    // --- Noise_IK 1-RTT Handshake over WebSocket Binary frames ---
+    let mut handshake = NoiseInitiatorHandshake::new(agent_keypair, server_pubkey)
+        .map_err(|e| StreamError::Transport(format!("Noise_IK init failed: {e}")))?;
+    let msg1 = handshake
+        .write_msg1(Some(&meta))
+        .map_err(|e| StreamError::Transport(format!("Noise_IK msg1 failed: {e}")))?;
+
+    ws_tx
+        .send(Message::Binary(msg1))
+        .await
+        .map_err(|e| StreamError::Transport(format!("failed to send Noise_IK msg1: {e}")))?;
+
+    let msg2 = loop {
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, ws_rx.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => break bytes,
+            Ok(Some(Ok(Message::Ping(p)))) => {
+                ws_tx
+                    .send(Message::Pong(p))
+                    .await
+                    .map_err(|e| StreamError::Transport(format!("pong send failed: {e}")))?;
+            }
+            Ok(Some(Ok(Message::Text(_)))) => {
+                let _ = ws_tx.send(Message::Close(None)).await;
+                return Err(StreamError::Transport(
+                    "server sent unencrypted Text frame during Noise_IK handshake".to_string(),
+                ));
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                if let Some(cf) = frame {
+                    if u16::from(cf.code) == WS_CLOSE_PENDING_ADOPTION
+                        || cf.reason.as_ref() == WS_REASON_PENDING_ADOPTION
+                    {
+                        return Err(StreamError::PendingAdoption);
+                    }
+                    return Err(StreamError::Transport(format!(
+                        "server rejected Noise_IK handshake (code={}, reason={})",
+                        u16::from(cf.code),
+                        cf.reason
+                    )));
+                }
+                return Err(StreamError::Transport(
+                    "server closed WebSocket during Noise_IK handshake".to_string(),
+                ));
+            }
+            Ok(None) => {
+                return Err(StreamError::Transport(
+                    "server closed WebSocket before Noise_IK msg2".to_string(),
+                ));
+            }
+            Ok(Some(Err(e))) => {
+                return Err(StreamError::Transport(format!(
+                    "WebSocket error during Noise_IK handshake: {e}"
+                )));
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => {
+                return Err(StreamError::Transport(
+                    "timed out waiting for Noise_IK handshake msg2".to_string(),
+                ));
+            }
+        }
+    };
+
+    let mut transport = handshake.read_msg2_into_transport(&msg2).map_err(|e| {
+        StreamError::Transport(format!(
+            "Noise_IK msg2 verification failed (possible MITM or wrong server key): {e}"
+        ))
+    })?;
+
+    *backoff = Duration::from_secs(1);
+    info!(
+        url = %config.server_url,
+        protocol = NOISE_PATTERN,
+        agent_fingerprint = %agent_keypair.fingerprint(),
+        server_fingerprint = %server_fingerprint,
+        "connected to opnsense-server over encrypted Noise_IK transport"
+    );
+
+    // 1. Send Hello immediately over encrypted transport
+    send_encrypted_envelope(&mut ws_tx, &mut transport, &AgentEnvelope::Hello(hello)).await?;
 
     // 2. Send an immediate initial devices snapshot
     let mut latest_devices: Vec<DeviceInfo> =
         collect_devices_for_backend(backend, config, oui_map).await;
     *ip_mac_table.write().await = build_ip_mac_map(&latest_devices);
-    send_envelope(
+    send_encrypted_envelope(
         &mut ws_tx,
+        &mut transport,
         &AgentEnvelope::Devices(DevicesPayload {
             ts_unix_ms: now_unix_ms(),
             devices: latest_devices.clone(),
@@ -244,7 +396,7 @@ async fn connect_and_stream(
                     interfaces,
                     gateways,
                 });
-                send_envelope(&mut ws_tx, &envelope).await?;
+                send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
             }
 
             let pf_step_secs = config.pf_poll_interval_secs.max(1);
@@ -262,15 +414,30 @@ async fn connect_and_stream(
                     },
                     clients: samples,
                 };
-                send_envelope(&mut ws_tx, &AgentEnvelope::ClientTraffic(payload)).await?;
+                send_encrypted_envelope(
+                    &mut ws_tx,
+                    &mut transport,
+                    &AgentEnvelope::ClientTraffic(payload),
+                )
+                .await?;
             }
 
             let seed_flows = mock.collect_client_flows(pf_step_secs as f64);
-            send_envelope(&mut ws_tx, &AgentEnvelope::ClientFlows { flows: seed_flows }).await?;
+            send_encrypted_envelope(
+                &mut ws_tx,
+                &mut transport,
+                &AgentEnvelope::ClientFlows { flows: seed_flows },
+            )
+            .await?;
 
             let seed_dns = mock.collect_dns_events(true);
             if !seed_dns.is_empty() {
-                send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events: seed_dns }).await?;
+                send_encrypted_envelope(
+                    &mut ws_tx,
+                    &mut transport,
+                    &AgentEnvelope::DnsEvents { events: seed_dns },
+                )
+                .await?;
             }
         }
     }
@@ -310,13 +477,28 @@ async fn connect_and_stream(
                     Some(Ok(Message::Ping(payload))) => {
                         ws_tx.send(Message::Pong(payload))
                             .await
-                            .map_err(|e| format!("pong send failed: {e}"))?;
+                            .map_err(|e| StreamError::Transport(format!("pong send failed: {e}")))?;
+                    }
+                    Some(Ok(Message::Text(_))) => {
+                        let _ = ws_tx.send(Message::Close(None)).await;
+                        return Err(StreamError::Transport(
+                            "server sent unencrypted Text frame on encrypted Noise_IK session"
+                                .to_string(),
+                        ));
+                    }
+                    Some(Ok(Message::Binary(ciphertext))) => {
+                        if let Err(err) = transport.decrypt_frame(&ciphertext) {
+                            let _ = ws_tx.send(Message::Close(None)).await;
+                            return Err(StreamError::Transport(format!(
+                                "Noise_IK decrypt error from server: {err}"
+                            )));
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        return Err("server closed WebSocket".to_string());
+                        return Err(StreamError::Transport("server closed WebSocket".to_string()));
                     }
                     Some(Err(e)) => {
-                        return Err(format!("WebSocket read error: {e}"));
+                        return Err(StreamError::Transport(format!("WebSocket read error: {e}")));
                     }
                     _ => {}
                 }
@@ -341,7 +523,7 @@ async fn connect_and_stream(
                     interfaces,
                     gateways,
                 });
-                send_envelope(&mut ws_tx, &envelope).await?;
+                send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
             }
             _ = devices_timer.tick() => {
                 let devices = collect_devices_for_backend(backend, config, oui_map).await;
@@ -351,7 +533,7 @@ async fn connect_and_stream(
                     ts_unix_ms: now_unix_ms(),
                     devices,
                 });
-                send_envelope(&mut ws_tx, &envelope).await?;
+                send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
             }
             _ = pf_timer.tick() => {
                 let now = Instant::now();
@@ -400,13 +582,23 @@ async fn connect_and_stream(
                         seed_totals: Vec::new(),
                         clients,
                     });
-                    send_envelope(&mut ws_tx, &envelope).await?;
-                    send_envelope(&mut ws_tx, &AgentEnvelope::ClientFlows { flows }).await?;
+                    send_encrypted_envelope(&mut ws_tx, &mut transport, &envelope).await?;
+                    send_encrypted_envelope(
+                        &mut ws_tx,
+                        &mut transport,
+                        &AgentEnvelope::ClientFlows { flows },
+                    )
+                    .await?;
                 }
             }
             Some(events) = dns_rx.recv() => {
                 if !events.is_empty() {
-                    send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events }).await?;
+                    send_encrypted_envelope(
+                        &mut ws_tx,
+                        &mut transport,
+                        &AgentEnvelope::DnsEvents { events },
+                    )
+                    .await?;
                 }
             }
             _ = mock_dns_timer.tick(), if matches!(backend, CollectorBackend::Mock(_)) => {
@@ -414,7 +606,12 @@ async fn connect_and_stream(
                 if let CollectorBackend::Mock(c) = backend {
                     let events = c.collect_dns_events(false);
                     if !events.is_empty() {
-                        send_envelope(&mut ws_tx, &AgentEnvelope::DnsEvents { events }).await?;
+                        send_encrypted_envelope(
+                            &mut ws_tx,
+                            &mut transport,
+                            &AgentEnvelope::DnsEvents { events },
+                        )
+                        .await?;
                     }
                 }
             }
@@ -438,15 +635,26 @@ async fn collect_devices_for_backend(
     }
 }
 
-async fn send_envelope<S>(ws_tx: &mut S, envelope: &AgentEnvelope) -> Result<(), String>
+async fn send_encrypted_envelope<S>(
+    ws_tx: &mut S,
+    transport: &mut NoiseTransport,
+    envelope: &AgentEnvelope,
+) -> Result<(), StreamError>
 where
     S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let text = serde_json::to_string(envelope).map_err(|e| format!("json serialize error: {e}"))?;
-    ws_tx
-        .send(Message::Text(text))
-        .await
-        .map_err(|e| format!("WebSocket write error: {e}"))
+    let plaintext = serde_json::to_vec(envelope)
+        .map_err(|e| StreamError::Transport(format!("json serialize error: {e}")))?;
+    let frames = transport
+        .encrypt_message(&plaintext)
+        .map_err(|e| StreamError::Transport(format!("Noise_IK encrypt error: {e}")))?;
+    for frame in frames {
+        ws_tx
+            .send(Message::Binary(frame))
+            .await
+            .map_err(|e| StreamError::Transport(format!("WebSocket write error: {e}")))?;
+    }
+    Ok(())
 }
 
 fn now_unix_ms() -> i64 {

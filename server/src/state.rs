@@ -1,23 +1,28 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use opnsense_shared::{
-    ActiveConnection, ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry,
-    ClientTrafficLivePayload, ClientTrafficPayload, DeviceInfo, DeviceStatus, DevicesPayload,
-    DnsQueryEvent, GatewayHistoryPoint, HelloPayload, HistoryPoint, InterfaceHistoryPoint,
-    LiveFrame, TickPayload,
+use opnsense_shared::noise::{
+    decode_key_b64, encode_key_b64, pubkey_fingerprint, HandshakeMeta, StaticKeypair,
+    NOISE_PATTERN,
 };
-use tokio::sync::{broadcast, Mutex, RwLock};
+use opnsense_shared::{
+    ActiveConnection, AdoptedAgentInfo, ClientHistoryPoint, ClientHistoryResponse,
+    ClientTrafficLiveEntry, ClientTrafficLivePayload, ClientTrafficPayload, DeviceInfo,
+    DeviceStatus, DevicesPayload, DnsQueryEvent, GatewayHistoryPoint, HelloPayload, HistoryPoint,
+    InterfaceHistoryPoint, LiveFrame, PendingAgentInfo, TickPayload, TransportStatus,
+};
+use tokio::sync::{broadcast, watch, Mutex, RwLock};
 
-use crate::db::{ClientTrafficRollupRow, Database};
+use crate::db::{AdoptedAgentRow, ClientTrafficRollupRow, Database};
 
 pub const RING_CAPACITY: usize = 3600;
 pub const SPARKLINE_CAPACITY: usize = 30;
 pub const CLIENT_DNS_CAPACITY: usize = 250;
 pub const GLOBAL_DNS_CAPACITY: usize = 1000;
+const MAX_PENDING_AGENTS: usize = 64;
 const CLIENT_LIVE_RING_CAPACITY: usize = 450;
 const CLIENT_ROLLUP_BUCKET_MS: i64 = 60_000;
 const TWENTY_FOUR_HOURS_MS: i64 = 86_400_000;
@@ -111,10 +116,25 @@ fn device_fingerprints(devices: &[DeviceInfo]) -> BTreeMap<String, DeviceFingerp
     map
 }
 
+#[derive(Debug, Clone)]
+pub struct AdoptedAgentRecord {
+    pub pubkey: String,
+    pub fingerprint: String,
+    pub hostname: Option<String>,
+    pub agent_version: Option<String>,
+    pub adopted_at_ms: i64,
+    pub last_seen_ms: Option<i64>,
+}
+
 #[derive(Default)]
 pub struct InnerState {
     pub agent_connected: bool,
     pub active_conn_id: u64,
+    pub active_agent_pubkey: Option<String>,
+    pub active_agent_cancel: Option<watch::Sender<bool>>,
+    pub adopted_agents: BTreeMap<String, AdoptedAgentRecord>,
+    pub env_agent_meta: HashMap<String, (Option<String>, Option<String>, i64)>,
+    pub pending_agents: BTreeMap<String, PendingAgentInfo>,
     pub hello: Option<HelloPayload>,
     pub latest_tick: Option<TickPayload>,
     pub last_tick_received_ms: Option<i64>,
@@ -142,6 +162,8 @@ pub struct InnerState {
 
 pub struct AppState {
     pub token: String,
+    pub server_keypair: StaticKeypair,
+    pub env_allowed_pubkeys: HashSet<String>,
     pub db: Database,
     pub inner: RwLock<InnerState>,
     pub live_tx: broadcast::Sender<LiveFrame>,
@@ -152,8 +174,47 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(token: String, db: Database) -> Arc<Self> {
+        let kp = StaticKeypair::generate().expect("failed to generate ephemeral Noise keypair");
+        Self::new_with_noise(token, db, kp, Vec::new())
+    }
+
+    pub fn new_with_noise(
+        token: String,
+        db: Database,
+        server_keypair: StaticKeypair,
+        env_allowed_pubkeys: Vec<String>,
+    ) -> Arc<Self> {
         let (live_tx, _) = broadcast::channel(256);
         let mut inner = InnerState::default();
+
+        if let Ok(adopted_rows) = db.load_adopted_agents() {
+            for row in adopted_rows {
+                inner.adopted_agents.insert(
+                    row.pubkey.clone(),
+                    AdoptedAgentRecord {
+                        pubkey: row.pubkey,
+                        fingerprint: row.fingerprint,
+                        hostname: row.hostname,
+                        agent_version: row.agent_version,
+                        adopted_at_ms: row.adopted_at_ms,
+                        last_seen_ms: None,
+                    },
+                );
+            }
+        }
+
+        let mut env_set = HashSet::new();
+        for raw in env_allowed_pubkeys {
+            match decode_key_b64(&raw) {
+                Ok(bytes) => {
+                    env_set.insert(encode_key_b64(&bytes));
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "ignoring invalid entry in ALLOWED_AGENT_PUBKEYS");
+                }
+            }
+        }
+
         if let Ok((ts, devs)) = db.load_devices() {
             inner.devices_ts_unix_ms = ts;
             inner.last_persisted_devices = device_fingerprints(&devs);
@@ -184,6 +245,8 @@ impl AppState {
         }
         Arc::new(Self {
             token,
+            server_keypair,
+            env_allowed_pubkeys: env_set,
             db,
             inner: RwLock::new(inner),
             live_tx,
@@ -197,47 +260,351 @@ impl AppState {
         self.conn_counter.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub async fn mark_agent_connected(&self, conn_id: u64) {
-        let hello = {
+    pub async fn is_agent_authorized(&self, pubkey_b64: &str) -> bool {
+        if self.env_allowed_pubkeys.contains(pubkey_b64) {
+            return true;
+        }
+        let st = self.inner.read().await;
+        st.adopted_agents.contains_key(pubkey_b64)
+    }
+
+    pub async fn record_pending_agent(
+        &self,
+        pubkey_b64: String,
+        fingerprint: String,
+        meta: &HandshakeMeta,
+        remote_addr: Option<String>,
+    ) {
+        let now_ms = now_unix_ms();
+        let transport = {
             let mut st = self.inner.write().await;
+            if self.env_allowed_pubkeys.contains(&pubkey_b64)
+                || st.adopted_agents.contains_key(&pubkey_b64)
+            {
+                return;
+            }
+            if !st.pending_agents.contains_key(&pubkey_b64)
+                && st.pending_agents.len() >= MAX_PENDING_AGENTS
+            {
+                if let Some(oldest_key) = st
+                    .pending_agents
+                    .iter()
+                    .min_by_key(|(_, info)| info.last_seen_ms)
+                    .map(|(k, _)| k.clone())
+                {
+                    st.pending_agents.remove(&oldest_key);
+                }
+            }
+            st.pending_agents
+                .entry(pubkey_b64.clone())
+                .and_modify(|existing| {
+                    existing.last_seen_ms = now_ms;
+                    if meta.hostname.is_some() {
+                        existing.hostname = meta.hostname.clone();
+                    }
+                    if meta.agent_version.is_some() {
+                        existing.agent_version = meta.agent_version.clone();
+                    }
+                    if remote_addr.is_some() {
+                        existing.remote_addr = remote_addr.clone();
+                    }
+                })
+                .or_insert_with(|| PendingAgentInfo {
+                    pubkey: pubkey_b64,
+                    fingerprint,
+                    hostname: meta.hostname.clone(),
+                    agent_version: meta.agent_version.clone(),
+                    remote_addr,
+                    first_seen_ms: now_ms,
+                    last_seen_ms: now_ms,
+                });
+            self.build_transport_status(&st)
+        };
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport));
+    }
+
+    pub async fn adopt_agent(
+        &self,
+        raw_pubkey: &str,
+        hostname_override: Option<String>,
+    ) -> Result<TransportStatus, String> {
+        let bytes = decode_key_b64(raw_pubkey).map_err(|e| e.to_string())?;
+        let canonical = encode_key_b64(&bytes);
+        let fp = pubkey_fingerprint(&bytes);
+        let now_ms = now_unix_ms();
+
+        let (hostname, agent_version) = {
+            let st = self.inner.read().await;
+            let pending = st.pending_agents.get(&canonical);
+            let existing = st.adopted_agents.get(&canonical);
+            let hostname = hostname_override
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| pending.and_then(|p| p.hostname.clone()))
+                .or_else(|| existing.and_then(|e| e.hostname.clone()));
+            let agent_version = pending
+                .and_then(|p| p.agent_version.clone())
+                .or_else(|| existing.and_then(|e| e.agent_version.clone()));
+            (hostname, agent_version)
+        };
+
+        let row = AdoptedAgentRow {
+            pubkey: canonical.clone(),
+            fingerprint: fp.clone(),
+            hostname: hostname.clone(),
+            agent_version: agent_version.clone(),
+            adopted_at_ms: now_ms,
+        };
+
+        let db = self.db.clone();
+        let row_for_db = row.clone();
+        tokio::task::spawn_blocking(move || db.upsert_adopted_agent(&row_for_db))
+            .await
+            .map_err(|e| format!("adoption task failed: {e}"))?
+            .map_err(|e| format!("failed to persist adopted agent: {e}"))?;
+
+        let transport = {
+            let mut st = self.inner.write().await;
+            st.pending_agents.remove(&canonical);
+            let prev_last_seen = st
+                .adopted_agents
+                .get(&canonical)
+                .and_then(|r| r.last_seen_ms);
+            st.adopted_agents.insert(
+                canonical,
+                AdoptedAgentRecord {
+                    pubkey: row.pubkey,
+                    fingerprint: row.fingerprint,
+                    hostname: row.hostname,
+                    agent_version: row.agent_version,
+                    adopted_at_ms: row.adopted_at_ms,
+                    last_seen_ms: prev_last_seen,
+                },
+            );
+            self.build_transport_status(&st)
+        };
+
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport.clone()));
+        Ok(transport)
+    }
+
+    pub async fn revoke_agent(&self, raw_pubkey: &str) -> Result<TransportStatus, String> {
+        let bytes = decode_key_b64(raw_pubkey).map_err(|e| e.to_string())?;
+        let canonical = encode_key_b64(&bytes);
+
+        if self.env_allowed_pubkeys.contains(&canonical) {
+            return Err("env_managed: remove key from ALLOWED_AGENT_PUBKEYS to revoke".to_string());
+        }
+
+        let db = self.db.clone();
+        let key_for_db = canonical.clone();
+        tokio::task::spawn_blocking(move || db.delete_adopted_agent(&key_for_db))
+            .await
+            .map_err(|e| format!("revoke task failed: {e}"))?
+            .map_err(|e| format!("failed to delete adopted agent: {e}"))?;
+
+        let (transport, cancel_to_fire) = {
+            let mut st = self.inner.write().await;
+            st.adopted_agents.remove(&canonical);
+            let cancel = if st.active_agent_pubkey.as_deref() == Some(canonical.as_str()) {
+                st.active_agent_cancel.take()
+            } else {
+                None
+            };
+            (self.build_transport_status(&st), cancel)
+        };
+
+        if let Some(tx) = cancel_to_fire {
+            let _ = tx.send(true);
+        }
+
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport.clone()));
+        Ok(transport)
+    }
+
+    pub async fn dismiss_pending_agent(&self, raw_pubkey: &str) -> TransportStatus {
+        let canonical = decode_key_b64(raw_pubkey)
+            .map(|b| encode_key_b64(&b))
+            .unwrap_or_else(|_| raw_pubkey.trim().to_string());
+        let transport = {
+            let mut st = self.inner.write().await;
+            st.pending_agents.remove(&canonical);
+            self.build_transport_status(&st)
+        };
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport.clone()));
+        transport
+    }
+
+    pub async fn transport_status(&self) -> TransportStatus {
+        let st = self.inner.read().await;
+        self.build_transport_status(&st)
+    }
+
+    fn build_transport_status(&self, st: &InnerState) -> TransportStatus {
+        let active_pubkey = if st.agent_connected {
+            st.active_agent_pubkey.clone()
+        } else {
+            None
+        };
+        let active_fp = active_pubkey
+            .as_deref()
+            .and_then(|pk| decode_key_b64(pk).ok())
+            .map(|bytes| pubkey_fingerprint(&bytes));
+
+        let mut adopted_list = Vec::with_capacity(
+            st.adopted_agents.len() + self.env_allowed_pubkeys.len(),
+        );
+
+        let mut env_keys: Vec<&String> = self.env_allowed_pubkeys.iter().collect();
+        env_keys.sort();
+        for pk in env_keys {
+            let fp = decode_key_b64(pk)
+                .map(|b| pubkey_fingerprint(&b))
+                .unwrap_or_else(|_| "invalid".into());
+            let (hostname, agent_version, last_seen_ms) = st
+                .env_agent_meta
+                .get(pk)
+                .map(|(h, v, ts)| (h.clone(), v.clone(), Some(*ts)))
+                .unwrap_or((None, None, None));
+            adopted_list.push(AdoptedAgentInfo {
+                pubkey: pk.clone(),
+                fingerprint: fp,
+                hostname,
+                agent_version,
+                source: "env".into(),
+                adopted_at_ms: 0,
+                last_seen_ms,
+                connected: active_pubkey.as_deref() == Some(pk.as_str()),
+            });
+        }
+
+        for rec in st.adopted_agents.values() {
+            if self.env_allowed_pubkeys.contains(&rec.pubkey) {
+                continue;
+            }
+            adopted_list.push(AdoptedAgentInfo {
+                pubkey: rec.pubkey.clone(),
+                fingerprint: rec.fingerprint.clone(),
+                hostname: rec.hostname.clone(),
+                agent_version: rec.agent_version.clone(),
+                source: "adopted".into(),
+                adopted_at_ms: rec.adopted_at_ms,
+                last_seen_ms: rec.last_seen_ms,
+                connected: active_pubkey.as_deref() == Some(rec.pubkey.as_str()),
+            });
+        }
+
+        let pending_agents: Vec<PendingAgentInfo> = st.pending_agents.values().cloned().collect();
+
+        TransportStatus {
+            protocol: NOISE_PATTERN.to_string(),
+            encrypted: true,
+            server_pubkey: self.server_keypair.pubkey_b64(),
+            server_fingerprint: self.server_keypair.fingerprint(),
+            active_agent_pubkey: active_pubkey,
+            active_agent_fingerprint: active_fp,
+            adopted_agents: adopted_list,
+            pending_agents,
+        }
+    }
+
+    pub async fn mark_agent_connected_noise(
+        &self,
+        conn_id: u64,
+        pubkey_b64: String,
+        meta: &HandshakeMeta,
+        cancel_tx: watch::Sender<bool>,
+    ) {
+        let now_ms = now_unix_ms();
+        let (hello, transport, prev_cancel) = {
+            let mut st = self.inner.write().await;
+            let prev_cancel = if st.active_conn_id != conn_id {
+                st.active_agent_cancel.take()
+            } else {
+                None
+            };
             st.agent_connected = true;
             st.active_conn_id = conn_id;
-            st.hello.clone()
+            st.active_agent_pubkey = Some(pubkey_b64.clone());
+            st.active_agent_cancel = Some(cancel_tx);
+            st.pending_agents.remove(&pubkey_b64);
+
+            if let Some(rec) = st.adopted_agents.get_mut(&pubkey_b64) {
+                rec.last_seen_ms = Some(now_ms);
+                if meta.hostname.is_some() {
+                    rec.hostname = meta.hostname.clone();
+                }
+                if meta.agent_version.is_some() {
+                    rec.agent_version = meta.agent_version.clone();
+                }
+            }
+            if self.env_allowed_pubkeys.contains(&pubkey_b64) {
+                st.env_agent_meta.insert(
+                    pubkey_b64,
+                    (meta.hostname.clone(), meta.agent_version.clone(), now_ms),
+                );
+            }
+            (st.hello.clone(), self.build_transport_status(&st), prev_cancel)
         };
+        if let Some(tx) = prev_cancel {
+            let _ = tx.send(true);
+        }
         let _ = self.live_tx.send(LiveFrame::AgentStatus {
             connected: true,
             hello,
         });
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport));
     }
 
     pub async fn mark_agent_disconnected(&self, conn_id: u64) {
-        let should_broadcast = {
+        let broadcast_data = {
             let mut st = self.inner.write().await;
             if st.active_conn_id == conn_id {
                 st.agent_connected = false;
-                true
+                st.active_agent_pubkey = None;
+                st.active_agent_cancel = None;
+                Some((st.hello.clone(), self.build_transport_status(&st)))
             } else {
-                false
+                None
             }
         };
-        if should_broadcast {
-            let hello = self.inner.read().await.hello.clone();
+        if let Some((hello, transport)) = broadcast_data {
             let _ = self.live_tx.send(LiveFrame::AgentStatus {
                 connected: false,
                 hello,
             });
+            let _ = self.live_tx.send(LiveFrame::TransportStatus(transport));
         }
     }
 
     pub async fn handle_hello(&self, hello: HelloPayload) {
-        {
+        let transport = {
             let mut st = self.inner.write().await;
             st.hello = Some(hello.clone());
-        }
+            if let Some(pk) = st.active_agent_pubkey.clone() {
+                let now_ms = now_unix_ms();
+                if let Some(rec) = st.adopted_agents.get_mut(&pk) {
+                    rec.hostname = Some(hello.hostname.clone());
+                    rec.agent_version = Some(hello.agent_version.clone());
+                    rec.last_seen_ms = Some(now_ms);
+                }
+                if self.env_allowed_pubkeys.contains(&pk) {
+                    st.env_agent_meta.insert(
+                        pk,
+                        (
+                            Some(hello.hostname.clone()),
+                            Some(hello.agent_version.clone()),
+                            now_ms,
+                        ),
+                    );
+                }
+            }
+            self.build_transport_status(&st)
+        };
         let _ = self.live_tx.send(LiveFrame::AgentStatus {
             connected: true,
             hello: Some(hello),
         });
+        let _ = self.live_tx.send(LiveFrame::TransportStatus(transport));
     }
 
     pub async fn handle_tick(&self, tick: TickPayload) {
@@ -832,6 +1199,7 @@ impl AppState {
     pub async fn snapshot_frame(&self) -> LiveFrame {
         let (_, _, history) = self.query_history("2m").await;
         let st = self.inner.read().await;
+        let transport = self.build_transport_status(&st);
 
         LiveFrame::Snapshot {
             agent_connected: st.agent_connected,
@@ -840,6 +1208,7 @@ impl AppState {
             devices: enrich_devices(&st.devices, &st.client_traffic),
             devices_ts_unix_ms: st.devices_ts_unix_ms,
             history,
+            transport: Some(transport),
         }
     }
 
@@ -1595,10 +1964,10 @@ mod tests {
         assert!(h6h.points.len() >= 4);
         assert!(h6h.points.windows(2).all(|w| w[0].ts < w[1].ts));
 
-        // 24h: includes all 4 SQLite buckets + unflushed RAM bucket
+        // 24h: includes all 4 SQLite buckets + unflushed RAM bucket (15m bucketing may merge b_10m and now)
         let h24h = state.query_client_history(mac, "24h").await;
         assert_eq!(h24h.total_rx_bytes, 1_500_000);
-        assert!(h24h.points.len() >= 5);
+        assert!(h24h.points.len() >= 4);
         assert!(h24h.points.windows(2).all(|w| w[0].ts < w[1].ts));
     }
 

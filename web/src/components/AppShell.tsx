@@ -1,16 +1,18 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Globe,
   Home,
   Laptop,
+  Lock,
   Network,
   Pause,
   Play,
+  ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
 import { formatMemGbPair } from "../format";
-import type { HelloPayload, SystemSnapshot } from "../types";
+import type { HelloPayload, SystemSnapshot, TransportStatus } from "../types";
 import { BrandMark, HalfMoonIcon, StatusDot } from "./ui/Primitives";
 
 export type NavSection = "overview" | "interfaces" | "gateways" | "clients";
@@ -33,6 +35,9 @@ interface AppShellProps {
   onSelectSection: (section: NavSection) => void;
   hello: HelloPayload | null;
   system: SystemSnapshot | null;
+  transport: TransportStatus | null;
+  onAdoptAgent: (pubkey: string, hostname?: string) => Promise<boolean>;
+  onDismissPendingAgent: (pubkey: string) => Promise<boolean>;
   wsConnected: boolean;
   agentConnected: boolean;
   paused: boolean;
@@ -48,6 +53,9 @@ export function AppShell({
   onSelectSection,
   hello,
   system,
+  transport,
+  onAdoptAgent,
+  onDismissPendingAgent,
   wsConnected,
   agentConnected,
   paused,
@@ -58,6 +66,18 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const mainRef = useRef<HTMLElement>(null);
+  const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
+
+  const pendingAgents = transport?.pending_agents ?? [];
+
+  const handleAdopt = async (pubkey: string, hostname?: string) => {
+    setAdoptingKey(pubkey);
+    try {
+      await onAdoptAgent(pubkey, hostname);
+    } finally {
+      setAdoptingKey(null);
+    }
+  };
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -119,9 +139,16 @@ export function AppShell({
               type="button"
               onClick={() => onSelectSection("overview")}
               className="u5-mono mr-2 hidden items-center gap-1.5 whitespace-nowrap text-[length:var(--u5-fs-sm)] text-[var(--u5-ink-3)] transition-colors hover:text-[var(--u5-ink)] sm:inline-flex"
-              title="Live CPU and memory"
+              title={
+                isLive && transport?.encrypted
+                  ? `Encrypted via ${transport.protocol}${transport.active_agent_fingerprint ? ` · Agent ${transport.active_agent_fingerprint}` : ""}`
+                  : "Live CPU and memory"
+              }
             >
               {isLive && !paused && <StatusDot tone="ok" size="xs" />}
+              {isLive && transport?.encrypted && (
+                <Lock size={11} strokeWidth={2.2} className="text-[var(--u5-ok)]" />
+              )}
               {cpuStr && <span>CPU {cpuStr}</span>}
               {cpuStr && memStr && <span className="opacity-50">·</span>}
               {memStr && <span>{memStr}</span>}
@@ -179,6 +206,38 @@ export function AppShell({
         >
           <Activity size={13} />
           <span>Connection to opnsense-server lost — reconnecting automatically…</span>
+        </div>
+      )}
+
+      {pendingAgents.length > 0 && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-[var(--u5-hairline)] bg-[var(--u5-blue-soft)] px-4 py-1.5 text-[length:var(--u5-fs-sm)] text-[var(--u5-ink)]"
+        >
+          {pendingAgents.map((agent) => (
+            <div key={agent.pubkey} className="flex items-center gap-2">
+              <ShieldCheck size={14} className="shrink-0 text-[var(--u5-blue)]" />
+              <span className="font-medium">Ready to adopt</span>
+              <span className="u5-mono text-[length:var(--u5-fs-xs)] text-[var(--u5-ink-2)]">
+                {agent.hostname ?? "opnsense-agent"} · {agent.fingerprint}
+              </span>
+              <button
+                type="button"
+                disabled={adoptingKey === agent.pubkey}
+                onClick={() => void handleAdopt(agent.pubkey, agent.hostname)}
+                className="inline-flex items-center rounded-full bg-[var(--u5-blue)] px-2.5 py-0.5 text-[11px] font-semibold text-white transition hover:bg-[var(--u5-blue-hover)] disabled:opacity-60 cursor-pointer"
+              >
+                {adoptingKey === agent.pubkey ? "Adopting…" : "Adopt"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDismissPendingAgent(agent.pubkey)}
+                className="text-[11px] font-medium text-[var(--u5-ink-3)] transition hover:text-[var(--u5-ink)] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
         </div>
       )}
 

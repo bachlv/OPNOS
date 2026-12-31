@@ -4,6 +4,7 @@ use std::env;
 pub const DEFAULT_INTERFACE_MAP: &str =
     "pppoe0=WAN,igc0=LAN,igc1=NAS,vtnet1=PRXMX,vtnet0=GPON,vlan0.2=IoT,wg1=ProtonSG,wg2=ProtonVN,tailscale0=TLSCL";
 pub const DEFAULT_WAN_PROBES: &str = "Cloudflare=1.1.1.1:443,Google=8.8.8.8:443";
+pub const DEFAULT_AGENT_KEY_PATH: &str = "/usr/local/etc/opnsense-agent.key";
 
 #[derive(Debug, Clone)]
 pub struct ProbeTarget {
@@ -14,7 +15,12 @@ pub struct ProbeTarget {
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     pub server_url: String,
+    /// Deprecated legacy bearer token; never sent under Noise_IK mode.
     pub token: String,
+    /// Pinned server static X25519 public key (Base64) required for Noise_IK transport.
+    pub server_pubkey: String,
+    /// Path to persistent agent static X25519 private key (mode 0600).
+    pub key_path: String,
     /// Ordered list of (iface, label) pairs.
     pub interfaces: Vec<(String, String)>,
     pub interface_map: HashMap<String, String>,
@@ -39,6 +45,25 @@ impl AgentConfig {
         let server_url = env::var("AGENT_SERVER_URL")
             .unwrap_or_else(|_| "ws://192.168.20.2:8090/ws/agent".to_string());
         let token = env::var("AGENT_TOKEN").unwrap_or_default();
+        let server_pubkey = env::var("AGENT_SERVER_PUBKEY")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let env_mock = env::var("AGENT_MOCK")
+            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
+            .unwrap_or(false);
+        let mock_mode = mock_flag || env_mock || cfg!(not(target_os = "freebsd"));
+        let key_path = env::var("AGENT_KEY_PATH")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if mock_mode && cfg!(not(target_os = "freebsd")) {
+                    "./opnsense-agent-mock.key".to_string()
+                } else {
+                    DEFAULT_AGENT_KEY_PATH.to_string()
+                }
+            });
         let iface_raw =
             env::var("INTERFACE_MAP").unwrap_or_else(|_| DEFAULT_INTERFACE_MAP.to_string());
         let interfaces = parse_kv_list(&iface_raw);
@@ -75,10 +100,6 @@ impl AgentConfig {
             .filter(|&v| v >= 1000)
             .unwrap_or(5_000);
 
-        let env_mock = env::var("AGENT_MOCK")
-            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
-            .unwrap_or(false);
-
         let dpinger_dir =
             env::var("DPINGER_DIR").unwrap_or_else(|_| "/var/run".to_string());
         let dnsmasq_leases_path = env::var("DNSMASQ_LEASES_PATH")
@@ -105,6 +126,8 @@ impl AgentConfig {
         Self {
             server_url,
             token,
+            server_pubkey,
+            key_path,
             interfaces,
             interface_map,
             wan_probes,
@@ -112,7 +135,7 @@ impl AgentConfig {
             devices_interval_ms,
             pf_poll_interval_secs,
             probe_interval_ms,
-            mock_mode: mock_flag || env_mock || cfg!(not(target_os = "freebsd")),
+            mock_mode,
             dpinger_dir,
             dnsmasq_leases_path,
             oui_db_path,

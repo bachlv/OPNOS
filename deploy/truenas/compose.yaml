@@ -9,8 +9,11 @@ services:
     environment:
       LISTEN_ADDR: "0.0.0.0:8090"
       DB_PATH: "/data/opnsense-os.db"
+      # Persistent server X25519 key (auto-generated with 0600 perms in /data if missing)
+      SERVER_KEY_PATH: "/data/server.key"
+      # Optional: comma-separated pre-authorized agent Base64 X25519 pubkeys (otherwise adopt via UI/API)
+      # ALLOWED_AGENT_PUBKEYS: "replace-with-agent-x25519-pubkey-base64="
       WEB_DIR: "/app/web/dist"
-      AGENT_TOKEN: "${AGENT_TOKEN:?set AGENT_TOKEN in .env}"
       RUST_LOG: "info"
     volumes:
       - ./data:/data

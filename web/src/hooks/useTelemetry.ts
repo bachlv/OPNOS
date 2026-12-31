@@ -10,6 +10,7 @@ import type {
   HistoryResponse,
   LiveFrame,
   TickPayload,
+  TransportStatus,
 } from "../types";
 
 const SPARKLINE_MAX = 30;
@@ -56,6 +57,9 @@ export interface TelemetryState {
   togglePaused: () => void;
   hello: HelloPayload | null;
   latestTick: TickPayload | null;
+  transport: TransportStatus | null;
+  adoptAgent: (pubkey: string, hostname?: string) => Promise<boolean>;
+  dismissPendingAgent: (pubkey: string) => Promise<boolean>;
   devices: DeviceInfo[];
   devicesTsMs: number | null;
   /** Always-live 2m rolling buffer updated on every WebSocket tick */
@@ -107,6 +111,7 @@ export function useTelemetry(): TelemetryState {
   const [paused, setPaused] = useState(false);
   const [hello, setHello] = useState<HelloPayload | null>(null);
   const [latestTick, setLatestTick] = useState<TickPayload | null>(null);
+  const [transport, setTransport] = useState<TransportStatus | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [devicesTsMs, setDevicesTsMs] = useState<number | null>(null);
   const [liveHistory, setLiveHistory] = useState<HistoryPoint[]>([]);
@@ -152,6 +157,38 @@ export function useTelemetry(): TelemetryState {
     },
     [],
   );
+
+  const adoptAgent = useCallback(async (pubkey: string, hostname?: string) => {
+    try {
+      const res = await fetch("/api/agents/adopt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pubkey, hostname }),
+      });
+      if (!res.ok) return false;
+      const updated: TransportStatus = await res.json();
+      setTransport(updated);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const dismissPendingAgent = useCallback(async (pubkey: string) => {
+    try {
+      const res = await fetch("/api/agents/dismiss-pending", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pubkey }),
+      });
+      if (!res.ok) return false;
+      const updated: TransportStatus = await res.json();
+      setTransport(updated);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const fetchHistory = useCallback(async (targetRange: HistoryRange) => {
     setHistoryLoading(true);
@@ -259,6 +296,9 @@ export function useTelemetry(): TelemetryState {
             case "snapshot":
               setAgentConnected(frame.agent_connected);
               setHello(frame.hello);
+              if (frame.transport !== undefined) {
+                setTransport(frame.transport ?? null);
+              }
               bufferedTickRef.current = frame.latest_tick;
               bufferedLiveHistoryRef.current = frame.history;
               if (frame.devices_ts_unix_ms !== null) {
@@ -333,6 +373,18 @@ export function useTelemetry(): TelemetryState {
               setAgentConnected(frame.connected);
               if (frame.hello) setHello(frame.hello);
               break;
+            case "transport_status":
+              setTransport({
+                protocol: frame.protocol,
+                encrypted: frame.encrypted,
+                server_pubkey: frame.server_pubkey,
+                server_fingerprint: frame.server_fingerprint,
+                active_agent_pubkey: frame.active_agent_pubkey,
+                active_agent_fingerprint: frame.active_agent_fingerprint,
+                adopted_agents: frame.adopted_agents,
+                pending_agents: frame.pending_agents,
+              });
+              break;
           }
         } catch {
           // ignore malformed frame
@@ -371,6 +423,9 @@ export function useTelemetry(): TelemetryState {
     togglePaused,
     hello,
     latestTick,
+    transport,
+    adoptAgent,
+    dismissPendingAgent,
     devices,
     devicesTsMs,
     liveHistory,

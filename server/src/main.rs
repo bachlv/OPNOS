@@ -15,11 +15,13 @@ async fn main() {
         .init();
 
     let config = ServerConfig::from_env();
-    if config.agent_token.is_empty() {
-        tracing::warn!("AGENT_TOKEN is unset; /ws/agent is running without authentication");
+    if !config.agent_token.is_empty() {
+        tracing::warn!(
+            "AGENT_TOKEN is deprecated and ignored under Noise_IK mode; authorize agents via UI/API adoption or ALLOWED_AGENT_PUBKEYS"
+        );
     }
 
-    let state = create_state(&config).expect("failed to initialize SQLite database");
+    let state = create_state(&config).expect("failed to initialize opnsense-server state");
     let app = build_router(state.clone(), &config.web_dir);
 
     let (flush_stop_tx, mut flush_stop_rx) = watch::channel(false);

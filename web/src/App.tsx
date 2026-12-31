@@ -169,6 +169,9 @@ export function App() {
         onSelectSection={handleSelectSection}
         hello={telemetry.hello}
         system={telemetry.latestTick?.system ?? null}
+        transport={telemetry.transport}
+        onAdoptAgent={telemetry.adoptAgent}
+        onDismissPendingAgent={telemetry.dismissPendingAgent}
         wsConnected={telemetry.wsConnected}
         agentConnected={telemetry.agentConnected}
         paused={telemetry.paused}
@@ -181,6 +184,9 @@ export function App() {
           <OverviewView
             hello={telemetry.hello}
             system={telemetry.latestTick?.system ?? null}
+            transport={telemetry.transport}
+            agentConnected={telemetry.agentConnected}
+            onAdoptAgent={telemetry.adoptAgent}
             interfaces={interfaces}
             gateways={gateways}
             devices={telemetry.devices}

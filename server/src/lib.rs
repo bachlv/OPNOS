@@ -1,21 +1,29 @@
 pub mod db;
 pub mod state;
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
+use opnsense_shared::noise::{
+    NoiseResponderHandshake, StaticKeypair, NOISE_PATTERN, WS_CLOSE_PENDING_ADOPTION,
+    WS_REASON_PENDING_ADOPTION,
+};
 use opnsense_shared::{
-    AgentEnvelope, AllFlowsResponse, ClientDnsResponse, ClientFlowsResponse, ClientHistoryResponse,
-    DevicesResponse, HealthResponse, HistoryResponse, StatusResponse,
+    AdoptAgentRequest, AgentEnvelope, AllFlowsResponse, ClientDnsResponse, ClientFlowsResponse,
+    ClientHistoryResponse, DevicesResponse, HealthResponse, HistoryResponse, RevokeAgentRequest,
+    StatusResponse, TransportStatus,
 };
 use serde::Deserialize;
+use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{info, warn};
@@ -24,12 +32,19 @@ use crate::db::Database;
 use crate::state::{now_unix_ms, AppState};
 
 pub const DEFAULT_DB_FLUSH_INTERVAL_SECS: u64 = 300;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub listen_addr: String,
     pub db_path: String,
+    /// Deprecated legacy plaintext bearer token; ignored under Noise_IK mode.
     pub agent_token: String,
+    /// Path to persistent server static X25519 key (mode 0600).
+    /// Defaults to `<dir_of_DB_PATH>/server.key`.
+    pub server_key_path: Option<String>,
+    /// Optional comma-separated list of pre-authorized agent X25519 pubkeys (Base64).
+    pub allowed_agent_pubkeys: Vec<String>,
     pub web_dir: String,
     pub db_flush_interval_secs: u64,
 }
@@ -41,16 +56,49 @@ impl ServerConfig {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_DB_FLUSH_INTERVAL_SECS);
+        let server_key_path = std::env::var("SERVER_KEY_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let allowed_agent_pubkeys = std::env::var("ALLOWED_AGENT_PUBKEYS")
+            .ok()
+            .map(|raw| parse_csv_keys(&raw))
+            .unwrap_or_default();
+
         Self {
             listen_addr: std::env::var("LISTEN_ADDR")
                 .unwrap_or_else(|_| "0.0.0.0:8090".to_string()),
             db_path: std::env::var("DB_PATH")
                 .unwrap_or_else(|_| "/data/opnsense-os.db".to_string()),
             agent_token: std::env::var("AGENT_TOKEN").unwrap_or_default(),
+            server_key_path,
+            allowed_agent_pubkeys,
             web_dir: std::env::var("WEB_DIR").unwrap_or_else(|_| "./web/dist".to_string()),
             db_flush_interval_secs,
         }
     }
+
+    pub fn resolved_key_path(&self) -> Option<PathBuf> {
+        if let Some(ref custom) = self.server_key_path {
+            return Some(PathBuf::from(custom));
+        }
+        if self.db_path == ":memory:" {
+            return None;
+        }
+        let parent = FsPath::new(&self.db_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| FsPath::new("."));
+        Some(parent.join("server.key"))
+    }
+}
+
+pub fn parse_csv_keys(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
 }
 
 pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
@@ -59,6 +107,10 @@ pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
         .route("/ws/live", get(ws_live_handler))
         .route("/api/healthz", get(healthz_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/transport", get(transport_handler))
+        .route("/api/agents/adopt", post(adopt_agent_handler))
+        .route("/api/agents/revoke", post(revoke_agent_handler))
+        .route("/api/agents/dismiss-pending", post(dismiss_pending_handler))
         .route("/api/history", get(history_handler))
         .route("/api/devices", get(devices_handler))
         .route("/api/devices/:mac/history", get(device_history_handler))
@@ -74,9 +126,38 @@ pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
     api.fallback_service(static_service)
 }
 
-pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, rusqlite::Error> {
-    let db = Database::open(&config.db_path)?;
-    Ok(AppState::new(config.agent_token.clone(), db))
+pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, String> {
+    let db = Database::open(&config.db_path)
+        .map_err(|e| format!("failed to open SQLite database {}: {e}", config.db_path))?;
+
+    let (server_keypair, generated, key_desc) = match config.resolved_key_path() {
+        Some(path) => {
+            let (kp, created) = StaticKeypair::load_or_generate(&path)
+                .map_err(|e| format!("failed to load/generate server key {}: {e}", path.display()))?;
+            (kp, created, path.display().to_string())
+        }
+        None => {
+            let kp = StaticKeypair::generate()
+                .map_err(|e| format!("failed to generate ephemeral server key: {e}"))?;
+            (kp, true, ":memory:".to_string())
+        }
+    };
+
+    info!(
+        protocol = NOISE_PATTERN,
+        key_path = %key_desc,
+        generated,
+        server_pubkey = %server_keypair.pubkey_b64(),
+        server_fingerprint = %server_keypair.fingerprint(),
+        "initialized Noise_IK server static identity"
+    );
+
+    Ok(AppState::new_with_noise(
+        config.agent_token.clone(),
+        db,
+        server_keypair,
+        config.allowed_agent_pubkeys.clone(),
+    ))
 }
 
 async fn ws_agent_handler(
@@ -84,76 +165,234 @@ async fn ws_agent_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    if !state.token.is_empty() {
-        let expected = format!("Bearer {}", state.token);
-        let provided = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if provided != expected {
-            warn!("rejected unauthorized /ws/agent connection");
-            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-        }
+    if headers.contains_key(header::AUTHORIZATION) {
+        warn!("received legacy Authorization header on /ws/agent; ignoring under Noise_IK mode");
     }
 
-    ws.on_upgrade(move |socket| handle_agent_socket(state, socket))
+    let remote_addr = headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    ws.on_upgrade(move |socket| handle_agent_socket(state, socket, remote_addr))
         .into_response()
 }
 
-async fn handle_agent_socket(state: Arc<AppState>, socket: WebSocket) {
-    let conn_id = state.next_conn_id();
-    info!(conn_id, "agent WebSocket connected");
-    state.mark_agent_connected(conn_id).await;
+async fn close_with_reason(
+    tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    code: u16,
+    reason: &'static str,
+) {
+    let _ = tx
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: Cow::Borrowed(reason),
+        })))
+        .await;
+    let _ = tx.close().await;
+}
 
+async fn handle_agent_socket(
+    state: Arc<AppState>,
+    socket: WebSocket,
+    remote_addr: Option<String>,
+) {
+    let conn_id = state.next_conn_id();
     let (mut tx, mut rx) = socket.split();
 
-    while let Some(msg) = rx.next().await {
-        match msg {
-            Ok(Message::Text(text)) => match serde_json::from_str::<AgentEnvelope>(&text) {
-                Ok(AgentEnvelope::Hello(hello)) => {
-                    info!(
-                        hostname = %hello.hostname,
-                        os = %hello.os_version,
-                        cpu = %hello.cpu_model,
-                        "received agent Hello"
-                    );
-                    state.handle_hello(hello).await;
-                }
-                Ok(AgentEnvelope::Tick(tick)) => {
-                    state.handle_tick(tick).await;
-                }
-                Ok(AgentEnvelope::Devices(devices)) => {
-                    state.handle_devices(devices).await;
-                }
-                Ok(AgentEnvelope::ClientTraffic(traffic)) => {
-                    state.handle_client_traffic(traffic).await;
-                }
-                Ok(AgentEnvelope::ClientFlows { flows }) => {
-                    state.handle_client_flows(flows).await;
-                }
-                Ok(AgentEnvelope::DnsEvents { events }) => {
-                    state.handle_dns_events(events).await;
-                }
-                Err(err) => {
-                    warn!(error = %err, "failed to parse AgentEnvelope");
-                }
-            },
-            Ok(Message::Ping(payload)) => {
-                if tx.send(Message::Pong(payload)).await.is_err() {
+    // --- Phase 1: Noise_IK msg 1 (`-> e, es, s, ss`) over WebSocket Binary frame ---
+    let msg1 = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rx.next()).await {
+        Ok(Some(Ok(Message::Binary(bytes)))) => bytes,
+        Ok(Some(Ok(Message::Text(_)))) => {
+            warn!(
+                conn_id,
+                "rejected plaintext Text frame on /ws/agent (Noise_IK Binary handshake required)"
+            );
+            close_with_reason(&mut tx, 1008, "noise_required").await;
+            return;
+        }
+        Ok(Some(Ok(Message::Close(_)))) | Ok(None) => return,
+        Ok(Some(Err(err))) => {
+            warn!(conn_id, error = %err, "agent WebSocket error during handshake");
+            return;
+        }
+        Ok(Some(Ok(_))) => {
+            warn!(conn_id, "unexpected WebSocket frame before Noise_IK msg1");
+            close_with_reason(&mut tx, 1008, "noise_required").await;
+            return;
+        }
+        Err(_) => {
+            warn!(conn_id, "timed out waiting for Noise_IK handshake msg1");
+            close_with_reason(&mut tx, 1008, "handshake_timeout").await;
+            return;
+        }
+    };
+
+    let responder = match NoiseResponderHandshake::new(&state.server_keypair) {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(conn_id, error = %err, "failed to initialize Noise_IK responder");
+            close_with_reason(&mut tx, 1011, "server_error").await;
+            return;
+        }
+    };
+
+    let pending = match responder.read_msg1(&msg1) {
+        Ok(p) => p,
+        Err(err) => {
+            warn!(
+                conn_id,
+                error = %err,
+                "rejected Noise_IK msg1 (wrong server_pubkey or tampered handshake)"
+            );
+            close_with_reason(&mut tx, 1008, "handshake_failed").await;
+            return;
+        }
+    };
+
+    let agent_pubkey_b64 = pending.remote_pubkey_b64();
+    let agent_fp = pending.remote_fingerprint();
+    let meta = pending.meta().clone();
+
+    // --- Phase 2: UniFi-style Agent Adoption / Allowlist Enforcement ---
+    if !state.is_agent_authorized(&agent_pubkey_b64).await {
+        warn!(
+            conn_id,
+            agent_fingerprint = %agent_fp,
+            agent_pubkey = %agent_pubkey_b64,
+            hostname = ?meta.hostname,
+            "unadopted agent completed Noise_IK msg1; recorded as pending adoption"
+        );
+        state
+            .record_pending_agent(agent_pubkey_b64, agent_fp, &meta, remote_addr)
+            .await;
+        close_with_reason(
+            &mut tx,
+            WS_CLOSE_PENDING_ADOPTION,
+            WS_REASON_PENDING_ADOPTION,
+        )
+        .await;
+        return;
+    }
+
+    // --- Phase 3: Complete Noise_IK msg 2 (`<- e, ee, se`) and enter encrypted transport ---
+    let (msg2, mut transport) = match pending.accept_and_write_msg2() {
+        Ok(pair) => pair,
+        Err(err) => {
+            warn!(conn_id, error = %err, "failed to build Noise_IK msg2");
+            close_with_reason(&mut tx, 1011, "handshake_failed").await;
+            return;
+        }
+    };
+
+    if tx.send(Message::Binary(msg2)).await.is_err() {
+        warn!(conn_id, "failed to send Noise_IK msg2 to agent");
+        return;
+    }
+
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    state
+        .mark_agent_connected_noise(conn_id, agent_pubkey_b64.clone(), &meta, cancel_tx)
+        .await;
+    info!(
+        conn_id,
+        protocol = NOISE_PATTERN,
+        agent_fingerprint = %agent_fp,
+        hostname = ?meta.hostname,
+        "agent Noise_IK handshake complete; encrypted transport active"
+    );
+
+    // --- Phase 4: Encrypted Chunked Binary Transport Loop ---
+    loop {
+        tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    info!(conn_id, agent_fingerprint = %agent_fp, "closing agent session (revoked or superseded)");
+                    close_with_reason(&mut tx, 4401, "session_closed").await;
                     break;
                 }
             }
-            Ok(Message::Close(_)) => break,
-            Err(err) => {
-                warn!(conn_id, error = %err, "agent WebSocket error");
-                break;
+            incoming = rx.next() => {
+                match incoming {
+                    Some(Ok(Message::Binary(ciphertext))) => {
+                        match transport.decrypt_frame(&ciphertext) {
+                            Ok(Some(plaintext)) => {
+                                match serde_json::from_slice::<AgentEnvelope>(&plaintext) {
+                                    Ok(AgentEnvelope::Hello(hello)) => {
+                                        info!(
+                                            conn_id,
+                                            agent_fingerprint = %agent_fp,
+                                            hostname = %hello.hostname,
+                                            os = %hello.os_version,
+                                            cpu = %hello.cpu_model,
+                                            "received encrypted agent Hello"
+                                        );
+                                        state.handle_hello(hello).await;
+                                    }
+                                    Ok(AgentEnvelope::Tick(tick)) => {
+                                        state.handle_tick(tick).await;
+                                    }
+                                    Ok(AgentEnvelope::Devices(devices)) => {
+                                        state.handle_devices(devices).await;
+                                    }
+                                    Ok(AgentEnvelope::ClientTraffic(traffic)) => {
+                                        state.handle_client_traffic(traffic).await;
+                                    }
+                                    Ok(AgentEnvelope::ClientFlows { flows }) => {
+                                        state.handle_client_flows(flows).await;
+                                    }
+                                    Ok(AgentEnvelope::DnsEvents { events }) => {
+                                        state.handle_dns_events(events).await;
+                                    }
+                                    Err(err) => {
+                                        warn!(conn_id, error = %err, "failed to parse decrypted AgentEnvelope");
+                                    }
+                                }
+                            }
+                            Ok(None) => {
+                                // Valid non-final chunk buffered cleanly
+                            }
+                            Err(err) => {
+                                warn!(
+                                    conn_id,
+                                    agent_fingerprint = %agent_fp,
+                                    error = %err,
+                                    "Noise transport decrypt/framing error; closing connection"
+                                );
+                                close_with_reason(&mut tx, 1008, "decrypt_failed").await;
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Text(_))) => {
+                        warn!(
+                            conn_id,
+                            agent_fingerprint = %agent_fp,
+                            "rejected unencrypted Text frame during Noise_IK session; closing connection"
+                        );
+                        close_with_reason(&mut tx, 1008, "plaintext_rejected").await;
+                        break;
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if tx.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(err)) => {
+                        warn!(conn_id, error = %err, "agent WebSocket error");
+                        break;
+                    }
+                }
             }
-            _ => {}
         }
     }
 
     state.mark_agent_disconnected(conn_id).await;
-    info!(conn_id, "agent WebSocket disconnected");
+    info!(conn_id, agent_fingerprint = %agent_fp, "agent WebSocket disconnected");
 }
 
 async fn ws_live_handler(
@@ -218,10 +457,12 @@ async fn healthz_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespo
         ok: true,
         agent_connected: st.agent_connected,
         last_tick_age_ms,
+        transport_protocol: Some(NOISE_PATTERN.to_string()),
     })
 }
 
 async fn status_handler(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
+    let transport = state.transport_status().await;
     let st = state.inner.read().await;
     let last_tick_age_ms = st
         .last_tick_received_ms
@@ -231,7 +472,64 @@ async fn status_handler(State(state): State<Arc<AppState>>) -> Json<StatusRespon
         last_tick_age_ms,
         hello: st.hello.clone(),
         latest_tick: st.latest_tick.clone(),
+        transport: Some(transport),
     })
+}
+
+async fn transport_handler(State(state): State<Arc<AppState>>) -> Json<TransportStatus> {
+    Json(state.transport_status().await)
+}
+
+async fn adopt_agent_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AdoptAgentRequest>,
+) -> impl IntoResponse {
+    match state.adopt_agent(&req.pubkey, req.hostname).await {
+        Ok(status) => {
+            info!(
+                pubkey = %req.pubkey.trim(),
+                "adopted agent public key for Noise_IK transport"
+            );
+            (StatusCode::OK, Json(status)).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn revoke_agent_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RevokeAgentRequest>,
+) -> impl IntoResponse {
+    match state.revoke_agent(&req.pubkey).await {
+        Ok(status) => {
+            info!(
+                pubkey = %req.pubkey.trim(),
+                "revoked adopted agent public key"
+            );
+            (StatusCode::OK, Json(status)).into_response()
+        }
+        Err(err) if err.starts_with("env_managed:") => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn dismiss_pending_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RevokeAgentRequest>,
+) -> Json<TransportStatus> {
+    Json(state.dismiss_pending_agent(&req.pubkey).await)
 }
 
 #[derive(Deserialize)]

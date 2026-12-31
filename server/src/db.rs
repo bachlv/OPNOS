@@ -19,6 +19,15 @@ pub struct ClientTrafficRollupRow {
     pub tx_bps: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptedAgentRow {
+    pub pubkey: String,
+    pub fingerprint: String,
+    pub hostname: Option<String>,
+    pub agent_version: Option<String>,
+    pub adopted_at_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -69,7 +78,15 @@ impl Database {
                  PRIMARY KEY (ts, mac)
              );
              CREATE INDEX IF NOT EXISTS idx_client_traffic_mac_ts
-                 ON client_traffic_rollups (mac, ts);",
+                 ON client_traffic_rollups (mac, ts);
+
+             CREATE TABLE IF NOT EXISTS adopted_agents (
+                 pubkey TEXT PRIMARY KEY,
+                 fingerprint TEXT NOT NULL,
+                 hostname TEXT,
+                 agent_version TEXT,
+                 adopted_at_ms INTEGER NOT NULL
+             );",
         )?;
 
         let db = Self {
@@ -299,6 +316,55 @@ impl Database {
             }
         }
         Ok((latest_ts, devices))
+    }
+
+    pub fn load_adopted_agents(&self) -> Result<Vec<AdoptedAgentRow>, rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT pubkey, fingerprint, hostname, agent_version, adopted_at_ms
+             FROM adopted_agents
+             ORDER BY adopted_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(AdoptedAgentRow {
+                pubkey: row.get(0)?,
+                fingerprint: row.get(1)?,
+                hostname: row.get(2)?,
+                agent_version: row.get(3)?,
+                adopted_at_ms: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_adopted_agent(&self, row: &AdoptedAgentRow) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO adopted_agents (pubkey, fingerprint, hostname, agent_version, adopted_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(pubkey) DO UPDATE SET
+                 fingerprint = excluded.fingerprint,
+                 hostname = COALESCE(excluded.hostname, adopted_agents.hostname),
+                 agent_version = COALESCE(excluded.agent_version, adopted_agents.agent_version)",
+            params![
+                row.pubkey,
+                row.fingerprint,
+                row.hostname,
+                row.agent_version,
+                row.adopted_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_adopted_agent(&self, pubkey: &str) -> Result<bool, rusqlite::Error> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let deleted = conn.execute("DELETE FROM adopted_agents WHERE pubkey = ?1", params![pubkey])?;
+        Ok(deleted > 0)
     }
 }
 
@@ -707,5 +773,27 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn sqlite_adopted_agents_crud() {
+        let db = Database::open(":memory:").unwrap();
+        assert!(db.load_adopted_agents().unwrap().is_empty());
+
+        let row = AdoptedAgentRow {
+            pubkey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            fingerprint: "0102:0304:0506:0708".into(),
+            hostname: Some("opnsense.example.com".into()),
+            agent_version: Some("0.1.0".into()),
+            adopted_at_ms: 1_700_000_000_000,
+        };
+        db.upsert_adopted_agent(&row).unwrap();
+
+        let loaded = db.load_adopted_agents().unwrap();
+        assert_eq!(loaded, vec![row.clone()]);
+
+        assert!(db.delete_adopted_agent(&row.pubkey).unwrap());
+        assert!(!db.delete_adopted_agent(&row.pubkey).unwrap());
+        assert!(db.load_adopted_agents().unwrap().is_empty());
     }
 }

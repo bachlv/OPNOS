@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Globe, Shield } from "lucide-react";
+import { Check, Copy, Globe, Lock, Shield, ShieldAlert } from "lucide-react";
 import {
   formatBps,
   formatBpsCompact,
@@ -19,6 +19,7 @@ import type {
   HistoryRange,
   InterfaceRate,
   SystemSnapshot,
+  TransportStatus,
 } from "../types";
 import { HardwareGlyph, inferDeviceKind } from "./HardwareGlyph";
 import { N150Chassis, type ChassisPortInfo } from "./N150Chassis";
@@ -45,6 +46,9 @@ const ZONE_ORDER = ["LAN", "IoT", "NAS", "PRXMX", "GPON"];
 interface OverviewViewProps {
   hello: HelloPayload | null;
   system: SystemSnapshot | null;
+  transport: TransportStatus | null;
+  agentConnected: boolean;
+  onAdoptAgent: (pubkey: string, hostname?: string) => Promise<boolean>;
   interfaces: InterfaceRate[];
   gateways: GatewayStatus[];
   devices: DeviceInfo[];
@@ -64,6 +68,9 @@ interface OverviewViewProps {
 export function OverviewView({
   hello,
   system,
+  transport,
+  agentConnected,
+  onAdoptAgent,
   interfaces,
   gateways,
   devices,
@@ -80,6 +87,15 @@ export function OverviewView({
   onSelectDevice,
 }: OverviewViewProps) {
   const [sidebarTab, setSidebarTab] = useState<"wan" | "vpn">("wan");
+  const [copiedServerKey, setCopiedServerKey] = useState(false);
+
+  const handleCopyServerPubkey = () => {
+    if (!transport?.server_pubkey) return;
+    navigator.clipboard?.writeText(transport.server_pubkey).then(() => {
+      setCopiedServerKey(true);
+      window.setTimeout(() => setCopiedServerKey(false), 1600);
+    }).catch(() => {});
+  };
 
   const wanIface = useMemo(() => {
     return (
@@ -653,6 +669,87 @@ export function OverviewView({
             })}
           </div>
         </section>
+
+        {/* Compact Noise_IK Transport Security Section */}
+        {transport && (
+          <section className="flex flex-col gap-1.5 border-t border-[var(--u5-hairline)] pt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {agentConnected && transport.encrypted ? (
+                  <Lock size={13} strokeWidth={2} className="shrink-0 text-[var(--u5-ok)]" />
+                ) : (
+                  <ShieldAlert size={13} strokeWidth={2} className="shrink-0 text-[var(--u5-ink-3)]" />
+                )}
+                <span className="text-[length:var(--u5-fs-sm)] font-semibold text-[var(--u5-ink)]">
+                  Agent Transport
+                </span>
+              </div>
+              <span
+                className="u5-mono text-[length:var(--u5-fs-xs)] font-medium"
+                style={{
+                  color:
+                    agentConnected && transport.encrypted
+                      ? "var(--u5-ok)"
+                      : "var(--u5-ink-3)",
+                }}
+                title={transport.protocol}
+              >
+                {agentConnected && transport.encrypted ? "Noise_IK" : "Waiting"}
+              </span>
+            </div>
+
+            <div className="flex flex-col text-[length:var(--u5-fs-xs)]">
+              <div className="flex items-center justify-between gap-2 py-[2px]">
+                <span className="text-[var(--u5-ink-3)]">Server key</span>
+                <button
+                  type="button"
+                  onClick={handleCopyServerPubkey}
+                  title={`Copy server pubkey (${transport.server_pubkey})`}
+                  className="u5-mono inline-flex items-center gap-1 text-[var(--u5-ink-2)] transition-colors hover:text-[var(--u5-blue)] cursor-pointer"
+                >
+                  <span>{copiedServerKey ? "Copied pubkey" : transport.server_fingerprint}</span>
+                  {copiedServerKey ? (
+                    <Check size={11} className="text-[var(--u5-ok)]" />
+                  ) : (
+                    <Copy size={10.5} className="opacity-65" />
+                  )}
+                </button>
+              </div>
+              {transport.active_agent_fingerprint && (
+                <div className="flex items-center justify-between gap-2 py-[2px]">
+                  <span className="text-[var(--u5-ink-3)]">Agent key</span>
+                  <span
+                    className="u5-mono text-[var(--u5-ink-2)]"
+                    title={transport.active_agent_pubkey}
+                  >
+                    {transport.active_agent_fingerprint}
+                  </span>
+                </div>
+              )}
+              {(transport.pending_agents?.length ?? 0) > 0 && (
+                <div className="mt-1 flex flex-col gap-1 rounded-[var(--u5-r-xs)] bg-[var(--u5-blue-soft)] px-2 py-1.5">
+                  {transport.pending_agents!.map((pending) => (
+                    <div
+                      key={pending.pubkey}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="u5-mono truncate text-[var(--u5-ink)]">
+                        {pending.hostname ?? "Agent"} · {pending.fingerprint.slice(0, 9)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void onAdoptAgent(pending.pubkey, pending.hostname)}
+                        className="shrink-0 rounded-full bg-[var(--u5-blue)] px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[var(--u5-blue-hover)] cursor-pointer"
+                      >
+                        Adopt
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
       </aside>
 
       {/* ==================== RIGHT MAIN CANVAS (Flat, Hairline Dividers, Zero Heavy Boxes) ==================== */}
