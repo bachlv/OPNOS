@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type SubmitEvent } from "react";
 import {
   AlertTriangle,
   Check,
@@ -239,7 +239,7 @@ export function AccessPointsSettings({
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!form) return;
     setSaving(true);

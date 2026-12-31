@@ -1,7 +1,7 @@
 # OPNsense OS (`OPNOS`)
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![React](https://img.shields.io/badge/React-18%20%2B%20TypeScript-61dafb?logo=react)](https://react.dev/)
+[![React](https://img.shields.io/badge/React-19%20%2B%20TypeScript-61dafb?logo=react)](https://react.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A lightweight, self-hosted network console for **OPNsense**. Zero-fork Rust telemetry on FreeBSD, a single static Axum + SQLite server with no external database, and a UniFi-inspired live React UI that runs comfortably on a 4-core N150 box.

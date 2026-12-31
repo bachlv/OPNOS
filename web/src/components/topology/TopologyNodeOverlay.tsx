@@ -1,4 +1,4 @@
-import React from "react";
+import { Fragment } from "react";
 import {
   Cable,
   Globe,
@@ -215,7 +215,7 @@ export function TopologyNodeOverlay({
               : node.y + 64;
 
         return (
-          <React.Fragment key={node.id}>
+          <Fragment key={node.id}>
             <div
               style={{ left: node.x, top: node.y }}
               data-spot={spot ? (spot.nodes.has(node.id) ? "on" : "off") : undefined}
@@ -323,7 +323,7 @@ export function TopologyNodeOverlay({
                 </span>
               </button>
             )}
-          </React.Fragment>
+          </Fragment>
         );
       })}
     </>

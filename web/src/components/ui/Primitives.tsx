@@ -1,4 +1,10 @@
-import React, { useRef, useState } from "react";
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { Check, Copy, Globe, Shield } from "lucide-react";
 
 export interface SegOption<T extends string> {
@@ -26,7 +32,7 @@ export function SegmentedControl<T extends string>({
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+  const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let target = idx;
     if (e.key === "ArrowRight") target = (idx + 1) % options.length;
     else if (e.key === "ArrowLeft") target = (idx - 1 + options.length) % options.length;
@@ -227,7 +233,7 @@ export function GatewayVendorIcon({
 /** Semantic VLAN / Interface Pill */
 export function VlanPill({ label }: { label: string }) {
   const upper = label.toUpperCase();
-  let style: React.CSSProperties = {
+  let style: CSSProperties = {
     backgroundColor: "var(--u5-subtle)",
     color: "var(--u5-ink-2)",
   };
@@ -262,7 +268,7 @@ export function CopyButton({
 }) {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = (e: React.MouseEvent) => {
+  const handleCopy = (e: MouseEvent) => {
     e.stopPropagation();
     if (!navigator.clipboard) return;
     void navigator.clipboard.writeText(value).then(() => {

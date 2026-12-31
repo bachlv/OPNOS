@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   Globe,
@@ -62,7 +62,7 @@ interface AppShellProps {
   dark: boolean;
   onToggleTheme: () => void;
   fullBleed?: boolean;
-  children: React.ReactNode;
+  children: ReactNode;
 }
 
 export function AppShell({
