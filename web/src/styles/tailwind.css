@@ -8,7 +8,7 @@
 /* ==========================================================================
    OPNOS — Porcelain Light | Graphite Dark Design System
    shadcn/ui (Base UI mira preset) + Tailwind CSS v4 tokens
-   Directional rates: Purple upload (--rate-up), sky blue download (--rate-down)
+   Directional rates: lighter purple upload (--rate-up), lighter sky blue download (--rate-down)
    ========================================================================== */
 
 @layer theme {
@@ -51,7 +51,9 @@
     --o5-cyan-soft: rgba(8, 145, 178, 0.1);
 
     /* Network Rate & Port Semantics (read via getComputedStyle by Topology canvas) */
-    --rate-down: #0369a1;
+    /* Directional rates — UDS light-theme scale: blue-05 download, purple-05 upload */
+    --rate-down: #338bff;
+    --rate-up: #b676ea;
     --o5-port-25g: #006fff;
     --o5-port-1g: #16a34a;
 
@@ -113,7 +115,9 @@
     --o5-cyan: #22d3ee;
     --o5-cyan-soft: rgba(34, 211, 238, 0.14);
 
-    --rate-down: #38bdf8;
+    /* Directional rates — UDS on-color scale: blue-07 download, purple-07 upload */
+    --rate-down: #80b7ff;
+    --rate-up: #c29fdf;
     --o5-port-25g: #3b8bff;
     --o5-port-1g: #22c55e;
 
@@ -124,7 +128,6 @@
   :root,
   .light,
   .dark {
-    --rate-up: var(--o5-purple);
     --background: var(--o5-canvas);
     --foreground: var(--o5-ink);
     --card: var(--o5-surface);
