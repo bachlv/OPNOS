@@ -233,11 +233,11 @@ export function ClientDetailView({
             <div className="text-right">
               <div className="text-[11px] text-ink-3">24h Traffic</div>
               <div className="mt-0.5 text-[13px] font-semibold whitespace-nowrap text-ink tabular-nums">
-                <span className="text-ink-2">
+                <span className="text-rate-up">
                   ↑ {formatTrafficBytes(device.total_tx_bytes)}
                 </span>
                 <span className="mx-1.5 text-ink-3">/</span>
-                <span>↓ {formatTrafficBytes(device.total_rx_bytes)}</span>
+                <span className="text-rate-down">↓ {formatTrafficBytes(device.total_rx_bytes)}</span>
               </div>
             </div>
             <div className="h-7 w-px bg-hairline" />
@@ -266,10 +266,10 @@ export function ClientDetailView({
           <div className="px-2">
             <div className="text-[11px] text-ink-3">24h Total</div>
             <div className="mt-0.5 flex flex-col text-[11px] leading-[1.3] font-medium text-ink tabular-nums">
-              <span className="text-ink-2">
+              <span className="text-rate-up">
                 ↑ {formatTrafficBytes(device.total_tx_bytes)}
               </span>
-              <span>↓ {formatTrafficBytes(device.total_rx_bytes)}</span>
+              <span className="text-rate-down">↓ {formatTrafficBytes(device.total_rx_bytes)}</span>
             </div>
           </div>
           <div className="px-2">
@@ -348,7 +348,7 @@ export function ClientDetailView({
                     <span className="inline-block min-w-[66px]">
                       {formatTrafficBytes(windowUpBytes)}
                     </span>{" "}
-                    <span className="inline-block min-w-[56px] text-ink-3">
+                    <span className="inline-block min-w-[56px]">
                       ({formatClientRateCompact(device.tx_bps)})
                     </span>
                   </span>
@@ -357,7 +357,7 @@ export function ClientDetailView({
                     <span className="inline-block min-w-[66px]">
                       {formatTrafficBytes(windowDownBytes)}
                     </span>{" "}
-                    <span className="inline-block min-w-[56px] text-ink-3">
+                    <span className="inline-block min-w-[56px]">
                       ({formatClientRateCompact(device.rx_bps)})
                     </span>
                   </span>

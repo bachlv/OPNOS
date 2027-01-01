@@ -30,7 +30,7 @@ import type {
   SystemSnapshot,
   TransportStatus,
 } from "@/lib/types";
-import { InterfaceThroughputChart, type InterfaceSeries } from "./interface-throughput-chart";
+import { InterfaceThroughputChart, InterfaceTraceSwatch, type InterfaceSeries } from "./interface-throughput-chart";
 import { OverviewClientStrip } from "./overview-client-strip";
 import { N150Chassis, type ChassisPortInfo } from "./n150-chassis";
 import {
@@ -54,58 +54,7 @@ const RANGE_OPTIONS: ReadonlyArray<{ id: HistoryRange; label: string }> = [
 
 const ZONE_ORDER = ["LAN", "IoT", "NAS", "PRXMX", "GPON"];
 
-const INTERFACE_PALETTE = [
-  "light-dark(#2563a8, #76b3fd)",
-  "light-dark(#087d74, #53cabd)",
-  "light-dark(#8350a4, #c7a0eb)",
-  "light-dark(#956219, #dfb365)",
-  "light-dark(#ae4568, #ec8fb0)",
-  "light-dark(#557626, #a9ca6d)",
-  "light-dark(#16728f, #6cc8e2)",
-  "light-dark(#aa4d35, #ec9d85)",
-  "light-dark(#5559a7, #a1a5fd)",
-  "light-dark(#416b57, #81bf9f)",
-];
-
-function interfaceHash(id: string): number {
-  let hash = 0;
-  for (const char of id) {
-    hash = Math.imul(hash ^ char.charCodeAt(0), 0x45d9f3b);
-    hash ^= hash >>> 16;
-  }
-  return hash >>> 0;
-}
-
-function interfaceColors(interfaces: InterfaceRate[]) {
-  // Assign from the full, sorted inventory so selection and telemetry order cannot change colors.
-  const colors = new Map<string, string>();
-  const occupied = new Set<number>();
-  for (const id of [...new Set(interfaces.map(({ iface }) => iface))].sort()) {
-    const hash = interfaceHash(id);
-    if (occupied.size === INTERFACE_PALETTE.length) {
-      const hue = (hash / 2 ** 32 * 360).toFixed(3);
-      colors.set(id, `light-dark(oklch(48% 0.11 ${hue}), oklch(77% 0.10 ${hue}))`);
-      continue;
-    }
-    let slot = hash % INTERFACE_PALETTE.length;
-    while (occupied.has(slot)) slot = (slot + 1) % INTERFACE_PALETTE.length;
-    occupied.add(slot);
-    colors.set(id, INTERFACE_PALETTE[slot]);
-  }
-  return (id: string) => colors.get(id) ?? INTERFACE_PALETTE[0];
-}
-
-function InterfaceBadge({ id, color }: { id: string; color: string }) {
-  return (
-    <Badge
-      variant="outline"
-      className="rounded-full"
-      style={{ borderColor: color, color }}
-    >
-      {id}
-    </Badge>
-  );
-}
+const TRACE_PATTERNS = [undefined, "6 4", "1 4", "9 4 1 4", "3 3 3 6", "10 4", "6 3 2 3", "2 2 2 6"];
 
 interface OverviewViewProps {
   hello: HelloPayload | null;
@@ -183,7 +132,6 @@ export function OverviewView({
     return interfaces.filter(({ iface }) => selectedIfaces.includes(iface));
   }, [interfaces, defaultIface, selectedIfaces, wanIface]);
   const chartIds = chartIfaces.map(({ iface }) => iface);
-  const interfaceColor = useMemo(() => interfaceColors(interfaces), [interfaces]);
   const selectedRates = chartIfaces.reduce((total, { tx_bps, rx_bps }) => ({
     upload: total.upload + tx_bps,
     download: total.download + rx_bps,
@@ -212,9 +160,10 @@ export function OverviewView({
   const chartTimes = useMemo(() => historyTimeline.map(({ ts_unix_ms }) => ts_unix_ms), [historyTimeline]);
   const chartSeries = useMemo(() => {
     const series = new Map<string, InterfaceSeries>();
-    for (const { iface, label } of chartIfaces) {
-      series.set(iface, { id: iface, label, color: interfaceColor(iface), points: [] });
-    }
+    chartIfaces.forEach(({ iface, label }, index) => {
+      const dash = index < TRACE_PATTERNS.length ? TRACE_PATTERNS[index] : `${index + 4} 4 1 4`;
+      series.set(iface, { id: iface, label, dash, points: [] });
+    });
     for (const sample of historyTimeline) {
       for (const { iface, rx_bps, tx_bps } of sample.interfaces) {
         const item = series.get(iface);
@@ -225,7 +174,7 @@ export function OverviewView({
       }
     }
     return Array.from(series.values());
-  }, [chartIfaces, historyTimeline, interfaceColor]);
+  }, [chartIfaces, historyTimeline]);
 
   const wanPeaks = useMemo(() => {
     if (!wanIface) return { rx: 0, tx: 0 };
@@ -581,7 +530,7 @@ export function OverviewView({
             </div>
             <div className="flex items-center justify-between gap-2 py-0.5">
               <span className="shrink-0 whitespace-nowrap text-ink-2">Peak bandwidth</span>
-              <span className="whitespace-nowrap text-ink-2 tabular-nums">
+              <span className="whitespace-nowrap text-rate-down tabular-nums">
                 ↓ {formatBps(wanPeaks.rx)}
               </span>
             </div>
@@ -819,7 +768,7 @@ export function OverviewView({
                       {interfaces.map(({ iface, label }) => (
                         <SelectItem key={iface} value={iface} label={label} className="pr-8">
                           {label}
-                          <InterfaceBadge id={iface} color={interfaceColor(iface)} />
+                          <Badge variant="outline" className="rounded-full">{iface}</Badge>
                         </SelectItem>
                       ))}
                     </SelectGroup>
@@ -847,9 +796,12 @@ export function OverviewView({
                 </span>
               </div>
               <ul aria-label="Selected interfaces" className="flex flex-wrap gap-1">
-                {chartIfaces.map(({ iface }) => (
-                  <li key={iface}>
-                    <InterfaceBadge id={iface} color={interfaceColor(iface)} />
+                {chartSeries.map(({ id, label, dash }) => (
+                  <li key={id}>
+                    <Badge variant="outline" className="rounded-full">
+                      <span className="inline-flex"><InterfaceTraceSwatch dash={dash} /></span>
+                      {label} · {id}
+                    </Badge>
                   </li>
                 ))}
               </ul>
@@ -931,7 +883,7 @@ export function OverviewView({
                           <div className="flex items-center gap-2">
                             <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
                             <span className="font-medium text-ink">{iface.label}</span>
-                            <InterfaceBadge id={iface.iface} color={interfaceColor(iface.iface)} />
+                            <Badge variant="outline" className="rounded-full">{iface.iface}</Badge>
                           </div>
                         </td>
                         <td className="px-2.5 py-2 align-middle">

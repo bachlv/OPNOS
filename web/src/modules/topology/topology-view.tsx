@@ -475,11 +475,11 @@ export function TopologyView({
       <div className="mt-auto flex flex-col gap-2 border-t border-hairline pt-3.5 text-[11px] text-ink-2">
         <div className="flex items-center gap-2">
           <span className="size-2 rounded-full bg-rate-up" />
-          <span>Upload particles</span>
+          <span className="text-rate-up">Upload particles</span>
         </div>
         <div className="flex items-center gap-2">
           <span className="size-2 rounded-full bg-rate-down" />
-          <span>Download particles</span>
+          <span className="text-rate-down">Download particles</span>
         </div>
       </div>
     </div>

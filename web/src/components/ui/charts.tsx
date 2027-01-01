@@ -75,8 +75,8 @@ interface DualBarSlot {
 /**
  * Exact Mirrored Vertical Bar Throughput Histogram — Ported from HomeLab OS DualAreaChart (MIT).
  * Dense 2px vertical bars (3px pitch):
- *   - Upload (TX): BLUE (--rate-up) growing UPWARD from center baseline
- *   - Download (RX): GREEN (--rate-down) growing DOWNWARD from center baseline
+ *   - Upload (TX): purple (--rate-up) growing upward from center baseline
+ *   - Download (RX): sky blue (--rate-down) growing downward from center baseline
  * Sqrt scaling keeps low background activity legible alongside gigabit bursts.
  * Every bar and every x-axis tick is positioned in the exact same [windowStart, windowEnd] domain.
  */
@@ -287,7 +287,7 @@ export function DualBarChart({
         )}
         <svg
           role="img"
-          aria-label="Live throughput mirrored histogram: upload above baseline in blue, download below baseline in green"
+          aria-label="Live throughput mirrored histogram: upload above baseline, download below baseline"
           aria-description="Use the arrow keys to inspect readings."
           aria-describedby={activeBar ? tooltipId : undefined}
           tabIndex={0}
@@ -522,7 +522,7 @@ export function MiniSparkline({
   return (
     <svg
       role={hasUp ? "img" : undefined}
-      aria-label={hasUp ? "Live rate sparkline: upload above baseline in blue, download below baseline in green" : undefined}
+      aria-label={hasUp ? "Live rate sparkline: upload above baseline, download below baseline" : undefined}
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}

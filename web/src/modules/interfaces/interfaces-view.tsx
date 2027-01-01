@@ -180,11 +180,11 @@ export function InterfacesView({
 
             <span className="hidden text-[11px] text-ink-3 sm:inline-flex sm:items-center sm:gap-1">
               <span>Peak</span>
-              <span className="inline-block w-[88px] text-right">
+              <span className="inline-block w-[88px] text-right text-rate-up">
                 ↑ {formatBps(peaks.tx)}
               </span>
               <span>/</span>
-              <span className="inline-block w-[88px] text-right">
+              <span className="inline-block w-[88px] text-right text-rate-down">
                 ↓ {formatBps(peaks.rx)}
               </span>
             </span>
@@ -212,15 +212,15 @@ export function InterfacesView({
               <div>
                 <div className="text-[11px] text-ink-3">Packet rate</div>
                 <div className="mt-1 flex flex-col gap-0.5 text-[12px] font-medium text-ink tabular-nums">
-                  <span>↑ {formatPps(activeMeta.tx_pps)}</span>
-                  <span>↓ {formatPps(activeMeta.rx_pps)}</span>
+                  <span className="text-rate-up">↑ {formatPps(activeMeta.tx_pps)}</span>
+                  <span className="text-rate-down">↓ {formatPps(activeMeta.rx_pps)}</span>
                 </div>
               </div>
               <div>
                 <div className="text-[11px] text-ink-3">Cumulative bytes</div>
                 <div className="mt-1 flex flex-col gap-0.5 text-[12px] font-medium text-ink tabular-nums">
-                  <span>↑ {formatBytes(activeMeta.tx_bytes_total)}</span>
-                  <span>↓ {formatBytes(activeMeta.rx_bytes_total)}</span>
+                  <span className="text-rate-up">↑ {formatBytes(activeMeta.tx_bytes_total)}</span>
+                  <span className="text-rate-down">↓ {formatBytes(activeMeta.rx_bytes_total)}</span>
                 </div>
               </div>
               <div>
@@ -267,8 +267,8 @@ export function InterfacesView({
                 <th className="py-[7px] pr-2.5 pl-2.5 font-medium whitespace-nowrap">Interface</th>
                 <th className="px-2.5 py-[7px] font-medium whitespace-nowrap">Link</th>
                 <th className="px-2.5 py-[7px] font-medium whitespace-nowrap">Activity</th>
-                <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap">Upload (TX)</th>
-                <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap">Download (RX)</th>
+                <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap text-rate-up">Upload (TX)</th>
+                <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap text-rate-down">Download (RX)</th>
                 <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap">Packets/s</th>
                 <th className="px-2.5 py-[7px] text-right font-medium whitespace-nowrap">Cumulative</th>
                 <th className="py-[7px] pr-2.5 pl-2.5 text-right font-medium whitespace-nowrap">Err / Drop</th>

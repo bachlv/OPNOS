@@ -284,7 +284,7 @@ const ChassisLead = memo(function ChassisLead({
               <use
                 href={`#${uid}-wire`}
                 className={`${dlDirClass} motion-reduce:animate-none`}
-                stroke="#38bdf8"
+                stroke="var(--rate-down)"
                 strokeWidth={gauge * 0.58}
                 strokeDasharray={dlSpec.dash}
                 opacity={dlSpec.opacity}
@@ -293,7 +293,7 @@ const ChassisLead = memo(function ChassisLead({
               <use
                 href={`#${uid}-wire`}
                 className={`${dlDirClass} motion-reduce:animate-none`}
-                stroke="#e0f2fe"
+                stroke="color-mix(in srgb, var(--rate-down), white 65%)"
                 strokeWidth={gauge * 0.24}
                 strokeDasharray={dlSpec.dash}
                 opacity={dlSpec.coreOpacity}

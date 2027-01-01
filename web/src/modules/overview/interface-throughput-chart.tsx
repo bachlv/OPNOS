@@ -8,14 +8,23 @@ import { throughputWindow, type ThroughputPoint } from "@/components/ui/charts";
 export interface InterfaceSeries {
   id: string;
   label: string;
-  color: string;
+  dash?: string;
   points: ThroughputPoint[];
 }
 
 const DIRECTIONS = [
-  { key: "tx", sign: -1 },
-  { key: "rx", sign: 1 },
+  { key: "tx", sign: -1, color: "var(--rate-up)" },
+  { key: "rx", sign: 1, color: "var(--rate-down)" },
 ] as const;
+
+export function InterfaceTraceSwatch({ dash }: { dash?: string }) {
+  return (
+    <svg aria-hidden="true" width="24" height="8" className="shrink-0 text-ink-2">
+      <line x1="1" x2="23" y1="4" y2="4" stroke="currentColor" strokeWidth="1.65"
+        strokeLinecap="round" strokeDasharray={dash} />
+    </svg>
+  );
+}
 
 const PLOT_WIDTH = 1000;
 const HALF_HEIGHT = 100;
@@ -154,16 +163,16 @@ function ThroughputTooltip({ samples, time, x, y, id }: {
       </time>
       <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-2 gap-y-0.5 sm:gap-x-3">
         <span />
-        <span className="text-right text-muted-foreground">Upload</span>
-        <span className="text-right text-muted-foreground">Download</span>
-        {samples.map(({ item, point }, i) => (
-          <div key={`${item.id}-${i}`} className="contents">
+        <span className="text-right text-rate-up">Upload</span>
+        <span className="text-right text-rate-down">Download</span>
+        {samples.map(({ item, point }, index) => (
+          <div key={`${item.id}-${index}`} className="contents">
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
-              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: item.color }} aria-hidden="true" />
+              <InterfaceTraceSwatch dash={item.dash} />
               <span className="truncate">{item.label}</span>
             </span>
-            <span className="text-right whitespace-nowrap">{formatBps(point.tx)}</span>
-            <span className="text-right whitespace-nowrap">{formatBps(point.rx)}</span>
+            <span className="text-right whitespace-nowrap text-rate-up">{formatBps(point.tx)}</span>
+            <span className="text-right whitespace-nowrap text-rate-down">{formatBps(point.rx)}</span>
           </div>
         ))}
       </div>
@@ -204,11 +213,12 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
       return { ...item, points };
     });
     const max = rateCeiling(peak);
-    const traces = visible.flatMap(({ id, color, points }, index) =>
+    const traces = visible.flatMap(({ id, dash, points }, index) =>
       points.length ? DIRECTIONS.map((direction) => ({
         ...traceDirection(points, direction, start, end, max, maxGapMs),
         id,
-        color,
+        dash,
+        color: direction.color,
         direction: direction.key,
         gradientId: `${chartId}-${index}-${direction.key}`,
       })) : [],
@@ -304,8 +314,8 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
           ))}
           <line x1={plotX(0)} x2={plotX(1)} y1={HALF_HEIGHT} y2={HALF_HEIGHT}
             stroke="var(--o5-border-strong)" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
-          {plot.traces.map(({ gradientId, id, direction, color, line, peak }) => (
-            <path key={gradientId} data-interface={id} data-direction={direction} stroke={color} d={line}
+          {plot.traces.map(({ gradientId, id, direction, color, dash, line, peak }) => (
+            <path key={gradientId} data-interface={id} data-direction={direction} stroke={color} strokeDasharray={dash} d={line}
               opacity={peak === 0 ? 0 : 1} strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
           ))}
           {cursorX !== null && (
@@ -326,26 +336,26 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
               {tickLabel(tick * plot.max)}
             </span>
           ))}
-          <span className="absolute right-1.5 flex -translate-y-1/2 items-center gap-1 rounded-sm bg-canvas/95 px-1 text-[11px] leading-4 font-medium"
+          <span className="absolute right-1.5 flex -translate-y-1/2 items-center gap-1 rounded-sm bg-canvas px-1 text-[11px] leading-4 font-medium text-rate-up"
             style={{ top: rateLabelTop(1) }}>
             <ArrowUp className="size-3" />
             Upload
           </span>
-          <span className="absolute right-1.5 flex -translate-y-1/2 items-center gap-1 rounded-sm bg-canvas/95 px-1 text-[11px] leading-4 font-medium"
+          <span className="absolute right-1.5 flex -translate-y-1/2 items-center gap-1 rounded-sm bg-canvas px-1 text-[11px] leading-4 font-medium text-rate-down"
             style={{ top: rateLabelTop(-1) }}>
             <ArrowDown className="size-3" />
             Download
           </span>
         </div>
-        {cursorX !== null && hoverPoints?.flatMap(({ item, point }, i) => DIRECTIONS.map(({ key, sign }) => (
+        {cursorX !== null && hoverPoints?.flatMap(({ point }, index) => DIRECTIONS.map(({ key, sign, color }) => (
           <span
-            key={`${i}-${key}`}
+            key={`${index}-${key}`}
             aria-hidden="true"
             className="pointer-events-none absolute size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current ring-1 ring-canvas"
             style={{
               left: `${cursorX / PLOT_WIDTH * 100}%`,
               top: `${plotY(-sign * point[key] / plot.max) / PLOT_HEIGHT * 100}%`,
-              color: item.color,
+              color,
             }}
           />
         )))}
