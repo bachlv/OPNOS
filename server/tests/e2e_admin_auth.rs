@@ -4,10 +4,11 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use opnsense_server::db::Database;
+use opnsense_server::db::{Database, OpenWrtApRow};
 use opnsense_server::{
     build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig,
 };
+use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
 use opnsense_shared::noise::StaticKeypair;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
@@ -169,6 +170,89 @@ async fn assert_setup_key_status(app: &Router, has_server_key: bool) {
         body,
         serde_json::json!({ "has_server_key": has_server_key })
     );
+}
+
+#[tokio::test]
+async fn key_replacement_keeps_saved_ap_credentials_and_recovers_from_migration_failure() {
+    let base =
+        std::env::temp_dir().join(format!("opnsense_key_replacement_{}", std::process::id()));
+    let config = bootstrap_config(&base);
+    let path = config.resolved_key_path().unwrap();
+    let (old, _) = StaticKeypair::load_or_generate(&path).unwrap();
+    let db = Database::open(&config.db_path).unwrap();
+    let password = "replace-with-test-ap-password";
+    let mut row = OpenWrtApRow {
+        id: "test-ap".into(),
+        name: "Test AP".into(),
+        location: String::new(),
+        url: "https://ap.example.com".into(),
+        username: "admin".into(),
+        password_enc: "invalid-placeholder".into(),
+        uplink_mode: "auto".into(),
+        enabled: true,
+        created_at: 0,
+        updated_at: 0,
+    };
+    db.insert_openwrt_ap(&row).unwrap();
+    let state = create_state(&config).unwrap();
+    let app = build_router(state.clone(), &config).unwrap();
+    let token = issue_bootstrap_token(&db).unwrap();
+
+    let rejected = browser_setup(&app, ORIGIN, "invalid-placeholder", EMAIL, "replace").await;
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert!(!base.join("server.key.replacement").exists());
+    let failed = browser_setup(&app, ORIGIN, &token, EMAIL, "replace").await;
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(session_status(&app, None).await, "setup_required");
+    assert_eq!(
+        state.server_keypair().unwrap().public_bytes(),
+        old.public_bytes()
+    );
+    assert_eq!(
+        create_state(&config)
+            .unwrap()
+            .server_keypair()
+            .unwrap()
+            .public_bytes(),
+        old.public_bytes()
+    );
+    assert_eq!(db.load_openwrt_aps().unwrap(), vec![row.clone()]);
+
+    row.password_enc = encrypt_secret(old.private_bytes(), password).unwrap();
+    db.update_openwrt_ap(&row).unwrap();
+    let state = create_state(&config).unwrap();
+    let app = build_router(state.clone(), &config).unwrap();
+    let result = browser_setup(&app, ORIGIN, &token, EMAIL, "replace").await;
+    assert_eq!(result.status(), StatusCode::CREATED);
+    let public: serde_json::Value =
+        serde_json::from_slice(&result.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let replacement = state.server_keypair().unwrap();
+    assert_ne!(replacement.public_bytes(), old.public_bytes());
+    assert_eq!(public["server_pubkey"], replacement.pubkey_b64());
+    assert_eq!(
+        state.active_ap_configs_for_agent().await[0].password,
+        password
+    );
+    let saved = db.load_openwrt_aps().unwrap().remove(0);
+    assert_ne!(saved.password_enc, row.password_enc);
+    assert_eq!(
+        decrypt_secret(replacement.private_bytes(), &saved.password_enc).unwrap(),
+        password
+    );
+    assert_eq!(
+        StaticKeypair::load(&path).unwrap().public_bytes(),
+        old.public_bytes()
+    );
+    let restarted = create_state(&config).unwrap();
+    assert_eq!(
+        restarted.server_keypair().unwrap().public_bytes(),
+        replacement.public_bytes()
+    );
+    assert_eq!(
+        restarted.active_ap_configs_for_agent().await[0].password,
+        password
+    );
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 async fn request_status(app: &Router, request: Request<Body>) -> StatusCode {

@@ -107,8 +107,8 @@ Release artifacts are written to:
      /app/opnsense-server admin bootstrap-token
    ```
 3. Open the configured web origin. Enter the token and choose the administrator login and password. The wizard checks for a server key and shows what setup will do.
-   - **Generate new key** creates a persistent X25519 key at `SERVER_KEY_PATH` (normally `/data/server.key`) with mode `0600`.
-   - **Use existing key** reuses the Base64-encoded X25519 private key already at that path. Keep the private key on the server and share only the public key.
+   - **Generate new key** creates a persistent X25519 key with mode `0600`. When replacing an existing key, OPNOS stores the replacement beside `SERVER_KEY_PATH` with a `.replacement` suffix and updates the saved credentials to use it. Update each agent’s pin after replacement. Keep the SQLite database and key files together in backups.
+   - **Use existing key** is selected by default when a Base64-encoded X25519 private key is already at `SERVER_KEY_PATH` (normally `/data/server.key`). Keep the private key on the server and share only the public key.
 4. Copy the displayed Base64 public key into each agent's `AGENT_SERVER_PUBKEY` setting. The Overview sidebar and the authenticated `GET /api/transport` also show the public key and fingerprint after setup. Existing installations continue to use their configured identity and agent adoptions.
 
 ### 4. Deploy the Agent (OPNsense / FreeBSD)

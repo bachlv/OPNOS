@@ -8,7 +8,7 @@ mod telemetry;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
-pub(crate) use auth::BootstrapOutcome;
+pub(crate) use auth::{record_server_key_replacement, BootstrapOutcome};
 
 pub use configuration::{AdoptedAgentRow, OpenWrtApRow};
 pub(crate) use retention::RETENTION_MS;

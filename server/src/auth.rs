@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Semaphore};
 use url::{Host, Url};
 
-use crate::db::{BootstrapOutcome, Database};
+use crate::db::{record_server_key_replacement, BootstrapOutcome, Database};
 use crate::state::{now_unix_ms, AppState};
 
 const SESSION_TTL: cookie::time::Duration = cookie::time::Duration::hours(8);
@@ -334,6 +334,7 @@ struct Login {
 enum IdentitySetup {
     Generate,
     Reuse,
+    Replace,
 }
 
 #[derive(Deserialize)]
@@ -397,18 +398,46 @@ async fn browser_setup(
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let password_hash = hash_password(&request.password)?;
-        auth.db
-            .bootstrap_administrator(&token_hash, &login, &password_hash, || {
+        let mut state = auth.app.inner.blocking_write();
+        let mut replacement = None;
+        let outcome = auth
+            .db
+            .bootstrap_administrator(&token_hash, &login, &password_hash, |tx| {
+                if matches!(request.identity, IdentitySetup::Replace) {
+                    if let Some(old) = auth.app.server_keypair() {
+                        let new = auth.app.identity.prepare_replacement(old)?;
+                        let secrets = record_server_key_replacement(tx, old, &new)?;
+                        let identity = PublicIdentity {
+                            server_pubkey: new.pubkey_b64(),
+                            server_fingerprint: new.fingerprint(),
+                        };
+                        replacement = Some((new, secrets));
+                        return Ok(identity);
+                    }
+                }
                 let keypair = auth
                     .app
                     .identity
-                    .initialize(matches!(request.identity, IdentitySetup::Generate))?;
+                    .initialize(!matches!(request.identity, IdentitySetup::Reuse))?;
                 Ok(PublicIdentity {
                     server_pubkey: keypair.pubkey_b64(),
                     server_fingerprint: keypair.fingerprint(),
                 })
             })
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if let (BootstrapOutcome::Created(_), Some((keypair, secrets))) = (&outcome, replacement) {
+            let mut secrets: std::collections::HashMap<_, _> = secrets.into_iter().collect();
+            for ap in &mut state.openwrt_aps {
+                if let Some(ciphertext) = secrets.remove(&ap.id) {
+                    ap.password_enc = ciphertext;
+                }
+            }
+            auth.app.identity.activate_replacement(keypair);
+            if let Some(cancel) = &state.active_agent_cancel {
+                cancel.send_replace(true);
+            }
+        }
+        Ok::<_, String>(outcome)
     })
     .await
     .map_err(auth_unavailable)?
@@ -423,7 +452,7 @@ async fn browser_setup(
         {
             Err(error_response(
                 StatusCode::BAD_REQUEST,
-                "Provision the server Noise key first, or select Generate on server.",
+                "The existing server key is unavailable. Check that it’s in place, then try again.",
             ))
         }
         BootstrapOutcome::IdentityError(err) => Err(auth_unavailable(err)),

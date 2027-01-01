@@ -115,7 +115,10 @@ pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, String> {
 
     let identity = match config.resolved_key_path() {
         Some(path) => {
-            let identity = NoiseIdentity::open(path.clone())
+            let replacement_pubkey = db
+                .replacement_server_pubkey()
+                .map_err(|err| err.to_string())?;
+            let identity = NoiseIdentity::open(path.clone(), replacement_pubkey.as_deref())
                 .map_err(|e| format!("failed to load server key {}: {e}", path.display()))?;
             if db
                 .requires_server_identity()

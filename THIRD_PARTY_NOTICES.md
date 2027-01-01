@@ -7,14 +7,14 @@ This project directly ports and adapts design tokens, UniFi-inspired layout prim
 - Repository: https://github.com/imetn/homelab-os
 - License: MIT License
 - Ported / Adapted in:
-  - `web/src/features/timeline/TimelineView.tsx` and `web/src/features/timeline/timeline.css` (Timeline pane composition, day ruler, and event stream adapted from `src/features/timeline/` at upstream commit `a33e4a7`)
-  - `web/src/styles/index.css` (Porcelain Light / Graphite Dark CSS variables and spacing, radius, and typography tokens)
-  - `web/src/features/overview/N150Defs.tsx`, `web/src/features/overview/N150Chassis.tsx`, and `web/src/features/overview/chassis.css` (3D N150 router chassis SVG/CSS artwork, port LEDs, and animated live RJ45 cable flows)
-  - `web/src/components/HardwareGlyph.tsx` (vector hardware product icons for Apple devices, NAS/servers, switches/routers, and smart-home/IoT appliances)
-  - `web/src/components/ui/Charts.tsx` (mirrored vertical bar `DualBarChart` ported from `DualAreaChart`, 2px `MiniSparkline` ported from `InlineSparkline`, and 24-segment `LineHealthBar` ported from `IspHealthBar`)
-  - `web/src/components/ui/Primitives.tsx` (pixel-dissolve `BrandMark`, `HalfMoonIcon`, ARIA `SegmentedControl`, and Cloudflare/Google probe SVGs)
-  - `web/src/app/AppShell.tsx` and `web/src/features/overview/OverviewView.tsx` (UniFi V5 44px top bar, 50px slim icon rail, translucent mobile dock, and 2-column Gateway Inspector + flat right main canvas layout)
-  - `web/src/features/devices/ClientsView.tsx` and `web/src/features/overview/OverviewClientStrip.tsx` (whisper borderless tables and active client strip)
+  - `web/src/modules/timeline/timeline-view.tsx` (Timeline pane composition, day ruler, and event stream adapted from `src/features/timeline/` at upstream commit `a33e4a7`)
+  - `web/src/styles/tailwind.css` (Porcelain Light / Graphite Dark CSS variables and spacing, radius, and typography tokens)
+  - `web/src/modules/overview/n150-defs.tsx` and `web/src/modules/overview/n150-chassis.tsx` (3D N150 router chassis SVG/CSS artwork, port LEDs, and animated live RJ45 cable flows)
+  - `web/src/components/hardware-glyph.tsx` (vector hardware product icons for Apple devices, NAS/servers, switches/routers, and smart-home/IoT appliances)
+  - `web/src/components/ui/charts.tsx` (mirrored vertical bar `DualBarChart` ported from `DualAreaChart`, 2px `MiniSparkline` ported from `InlineSparkline`, and 24-segment `LineHealthBar` ported from `IspHealthBar`)
+  - `web/src/components/ui/brand-mark.tsx`, `web/src/components/ui/half-moon-icon.tsx`, `web/src/components/ui/segmented-control.tsx`, and `web/src/components/ui/gateway-vendor-icon.tsx` (pixel-dissolve brand mark, half-moon icon, segmented control, and Cloudflare/Google probe SVGs)
+  - `web/src/app/app-shell.tsx` and `web/src/modules/overview/overview-view.tsx` (UniFi V5 44px top bar, 50px slim icon rail, translucent mobile dock, and 2-column Gateway Inspector + flat right main canvas layout)
+  - `web/src/modules/devices/clients-view.tsx` and `web/src/modules/overview/overview-client-strip.tsx` (whisper borderless tables and active client strip)
 
 ```text
 MIT License

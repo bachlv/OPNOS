@@ -1,5 +1,6 @@
-use opnsense_shared::noise::NoiseError;
-use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
+use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
+use opnsense_shared::noise::{NoiseError, StaticKeypair};
+use rusqlite::{params, Connection, OptionalExtension, Result, Transaction, TransactionBehavior};
 use subtle::ConstantTimeEq;
 
 use super::Database;
@@ -49,6 +50,18 @@ impl Database {
         )
     }
 
+    pub(crate) fn replacement_server_pubkey(&self) -> Result<Option<String>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT replacement_pubkey FROM server_identity WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     pub(crate) fn issue_bootstrap_token(&self, hash: &[u8], expires_at_ms: i64) -> Result<bool> {
         self.with_setup_write(|conn| {
             let inserted = conn.execute(
@@ -71,7 +84,7 @@ impl Database {
         hash: &[u8],
         login: &str,
         password_hash: &str,
-        prepare_identity: impl FnOnce() -> std::result::Result<T, NoiseError>,
+        prepare_identity: impl FnOnce(&Transaction<'_>) -> std::result::Result<T, NoiseError>,
     ) -> Result<BootstrapOutcome<T>> {
         self.with_setup_write(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -81,7 +94,7 @@ impl Database {
             if !bootstrap_matches(&tx, hash, now_unix_ms())? {
                 return Ok(BootstrapOutcome::InvalidToken);
             }
-            let identity = match prepare_identity() {
+            let identity = match prepare_identity(&tx) {
                 Ok(identity) => identity,
                 Err(err) => return Ok(BootstrapOutcome::IdentityError(err)),
             };
@@ -149,6 +162,40 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+pub(crate) fn record_server_key_replacement(
+    tx: &Transaction<'_>,
+    old: &StaticKeypair,
+    new: &StaticKeypair,
+) -> std::result::Result<Vec<(String, String)>, NoiseError> {
+    let mut stmt = tx
+        .prepare("SELECT id, password_enc FROM openwrt_aps")
+        .map_err(std::io::Error::other)?;
+    let mut secrets = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(std::io::Error::other)?
+        .collect::<Result<Vec<_>>>()
+        .map_err(std::io::Error::other)?;
+    for (id, ciphertext) in &mut secrets {
+        let plaintext =
+            decrypt_secret(old.private_bytes(), ciphertext).map_err(std::io::Error::other)?;
+        *ciphertext =
+            encrypt_secret(new.private_bytes(), &plaintext).map_err(std::io::Error::other)?;
+        tx.execute(
+            "UPDATE openwrt_aps SET password_enc = ?1 WHERE id = ?2",
+            params![ciphertext.as_str(), id.as_str()],
+        )
+        .map_err(std::io::Error::other)?;
+    }
+    tx.execute(
+        "INSERT INTO server_identity (id, replacement_pubkey) VALUES (1, ?1)",
+        [new.pubkey_b64()],
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(secrets)
 }
 
 fn has_administrator(conn: &Connection) -> Result<bool> {

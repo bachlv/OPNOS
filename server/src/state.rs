@@ -558,13 +558,17 @@ impl AppState {
         &self,
         conn_id: u64,
         pubkey_b64: String,
+        server_public_key: &[u8; 32],
         meta: &HandshakeMeta,
         cancel_tx: watch::Sender<bool>,
         cmd_tx: mpsc::Sender<ServerEnvelope>,
-    ) {
+    ) -> bool {
         let now_ms = now_unix_ms();
         let (hello, transport, prev_cancel) = {
             let mut st = self.inner.write().await;
+            if self.server_keypair().map(StaticKeypair::public_bytes) != Some(server_public_key) {
+                return false;
+            }
             let prev_cancel = if st.active_conn_id != conn_id {
                 st.active_agent_cancel.take()
             } else {
@@ -602,6 +606,7 @@ impl AppState {
             hello,
         });
         let _ = self.live_tx.send(LiveFrame::TransportStatus(transport));
+        true
     }
 
     pub async fn mark_agent_disconnected(&self, conn_id: u64) {

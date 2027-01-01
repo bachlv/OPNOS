@@ -133,9 +133,20 @@ pub(super) async fn handle_agent_socket(
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<ServerEnvelope>(64);
-    state
-        .mark_agent_connected_noise(conn_id, agent_pubkey_b64.clone(), &meta, cancel_tx, cmd_tx)
-        .await;
+    if !state
+        .mark_agent_connected_noise(
+            conn_id,
+            agent_pubkey_b64.clone(),
+            keypair.public_bytes(),
+            &meta,
+            cancel_tx,
+            cmd_tx,
+        )
+        .await
+    {
+        close_with_reason(&mut tx, 1012, "server_key_changed").await;
+        return;
+    }
     info!(
         conn_id,
         protocol = NOISE_PATTERN,
