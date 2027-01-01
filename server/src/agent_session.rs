@@ -36,6 +36,10 @@ pub(super) async fn handle_agent_socket(
 ) {
     let conn_id = state.next_conn_id();
     let (mut tx, mut rx) = socket.split();
+    let Some(keypair) = state.server_keypair() else {
+        close_with_reason(&mut tx, 1013, "server_setup_required").await;
+        return;
+    };
 
     // --- Phase 1: Noise_IK msg 1 (`-> e, es, s, ss`) over WebSocket Binary frame ---
     let msg1 = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rx.next()).await {
@@ -65,7 +69,7 @@ pub(super) async fn handle_agent_socket(
         }
     };
 
-    let responder = match NoiseResponderHandshake::new(&state.server_keypair) {
+    let responder = match NoiseResponderHandshake::new(keypair) {
         Ok(r) => r,
         Err(err) => {
             warn!(conn_id, error = %err, "failed to initialize Noise_IK responder");

@@ -5,13 +5,150 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use opnsense_server::db::Database;
-use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
+use opnsense_server::{
+    build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig,
+};
+use opnsense_shared::noise::StaticKeypair;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
 use tower::ServiceExt;
 
-use common::{admin_cookie, log_in, log_out, operator_request, EMAIL, ORIGIN, PASSWORD};
+use common::{
+    admin_cookie, browser_setup, log_in, log_out, operator_request, EMAIL, ORIGIN, PASSWORD,
+};
+
+fn bootstrap_config(base: &std::path::Path) -> ServerConfig {
+    std::fs::create_dir_all(base).unwrap();
+    ServerConfig {
+        listen_addr: "127.0.0.1:0".into(),
+        db_path: base.join("opnsense.db").to_str().unwrap().into(),
+        agent_token: String::new(),
+        server_key_path: None,
+        allowed_agent_pubkeys: vec![],
+        web_dir: "./web/dist".into(),
+        web_origin: ORIGIN.into(),
+        db_flush_interval_secs: 300,
+    }
+}
+
+#[tokio::test]
+async fn browser_bootstrap_is_single_use_across_server_instances() {
+    let base = std::env::temp_dir().join(format!("opnsense_bootstrap_{}", std::process::id()));
+    let config = bootstrap_config(&base);
+    let path = config.resolved_key_path().unwrap();
+    let first = build_router(create_state(&config).unwrap(), &config).unwrap();
+    assert!(!path.exists());
+
+    let owner = Database::open(&config.db_path).unwrap();
+    let expired = issue_bootstrap_token(&owner).unwrap();
+    let db = rusqlite::Connection::open(&config.db_path).unwrap();
+    db.execute("UPDATE admin_bootstrap SET expires_at_ms = 0", [])
+        .unwrap();
+    assert_eq!(
+        browser_setup(&first, ORIGIN, &expired, "owner", "generate")
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let stale = issue_bootstrap_token(&owner).unwrap();
+    let token = issue_bootstrap_token(&owner).unwrap();
+    let after_restart = build_router(create_state(&config).unwrap(), &config).unwrap();
+
+    assert_eq!(
+        browser_setup(&first, ORIGIN, &stale, "owner", "generate")
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        browser_setup(&first, "https://example.com", &token, "owner", "generate")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        browser_setup(&first, ORIGIN, &token, "owner", "reuse")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(!path.exists());
+
+    let (left, right) = tokio::join!(
+        browser_setup(&first, ORIGIN, &token, "first-owner", "generate"),
+        browser_setup(&after_restart, ORIGIN, &token, "second-owner", "generate"),
+    );
+    let (created, login, rejected) = if left.status() == StatusCode::CREATED {
+        (left, "first-owner", right)
+    } else {
+        (right, "second-owner", left)
+    };
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    let identity: serde_json::Value =
+        serde_json::from_slice(&created.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let keypair = StaticKeypair::load(&path).unwrap();
+    assert_eq!(identity["server_pubkey"], keypair.pubkey_b64());
+    assert_eq!(identity["server_fingerprint"], keypair.fingerprint());
+    assert_eq!(identity.as_object().unwrap().len(), 2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM admin_bootstrap", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    let restarted = build_router(create_state(&config).unwrap(), &config).unwrap();
+    assert_eq!(
+        browser_setup(&restarted, ORIGIN, &token, "replacement", "generate")
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(issue_bootstrap_token(&owner).is_err());
+    assert_eq!(
+        log_in(&restarted, &login.to_uppercase(), PASSWORD, ORIGIN)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        StaticKeypair::load(&path).unwrap().public_bytes(),
+        keypair.public_bytes()
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[tokio::test]
+async fn browser_bootstrap_reuses_an_adopted_installations_identity() {
+    let base =
+        std::env::temp_dir().join(format!("opnsense_bootstrap_reuse_{}", std::process::id()));
+    let config = bootstrap_config(&base);
+    let path = config.resolved_key_path().unwrap();
+    let (keypair, _) = StaticKeypair::load_or_generate(&path).unwrap();
+    let original_key_file = std::fs::read(&path).unwrap();
+    let state = create_state(&config).unwrap();
+    let agent = StaticKeypair::generate().unwrap();
+    state
+        .adopt_agent(&agent.pubkey_b64(), Some("test-agent".into()))
+        .await
+        .unwrap();
+    let token = issue_bootstrap_token(&state.db).unwrap();
+    let app = build_router(state, &config).unwrap();
+    let response = browser_setup(&app, ORIGIN, &token, EMAIL, "reuse").await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let identity: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(identity["server_pubkey"], keypair.pubkey_b64());
+    assert_eq!(std::fs::read(&path).unwrap(), original_key_file);
+    let restarted = create_state(&config).unwrap();
+    assert!(restarted.is_agent_authorized(&agent.pubkey_b64()).await);
+    let app = build_router(restarted, &config).unwrap();
+    assert!(!admin_cookie(&app).await.is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
 
 async fn request_status(app: &Router, request: Request<Body>) -> StatusCode {
     let response = app.clone().oneshot(request).await.unwrap();

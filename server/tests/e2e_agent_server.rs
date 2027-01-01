@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use opnsense_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
 use opnsense_agent::run_agent;
-use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
+use opnsense_server::{build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig};
 use opnsense_shared::noise::{
     HandshakeMeta, NoiseInitiatorHandshake, StaticKeypair, NOISE_PATTERN,
 };
@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
-use common::{admin_cookie, log_out, operator_request, EMAIL, ORIGIN, PASSWORD};
+use common::{admin_cookie, browser_setup, log_out, operator_request, EMAIL, ORIGIN, PASSWORD};
 
 #[tokio::test]
 async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
@@ -49,7 +49,12 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     let state = create_state(&server_cfg).unwrap();
     let app = build_router(state.clone(), &server_cfg).unwrap();
-    setup_administrator(&state.db, EMAIL, PASSWORD).unwrap();
+    let token = issue_bootstrap_token(&state.db).unwrap();
+    let setup = browser_setup(&app, ORIGIN, &token, EMAIL, "generate").await;
+    assert_eq!(setup.status(), StatusCode::CREATED);
+    let public_identity: serde_json::Value = serde_json::from_slice(
+        &setup.into_body().collect().await.unwrap().to_bytes(),
+    ).unwrap();
     let session = admin_cookie(&app).await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,7 +92,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     .unwrap();
     assert_eq!(initial_transport.protocol, NOISE_PATTERN);
     assert!(initial_transport.encrypted);
-    assert_eq!(initial_transport.server_pubkey.len(), 44);
+    assert_eq!(initial_transport.server_pubkey, public_identity["server_pubkey"]);
     assert!(initial_transport.pending_agents.is_empty());
 
     // 2. Plaintext WebSocket Text frame must be rejected (strict Noise_IK default)
@@ -486,7 +491,7 @@ async fn noise_ik_chunked_large_payload_over_64kib_ws() {
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
-    let server_pubkey = *state.server_keypair.public_bytes();
+    let server_pubkey = *state.server_keypair().unwrap().public_bytes();
     let app = build_router(state.clone(), &server_cfg).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -589,7 +594,7 @@ async fn noise_ik_rejects_wrong_server_pubkey_tampered_ciphertext_replay_and_pla
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
-    let real_server_pubkey = *state.server_keypair.public_bytes();
+    let real_server_pubkey = *state.server_keypair().unwrap().public_bytes();
     let app = build_router(state.clone(), &server_cfg).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1083,6 +1088,9 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
         web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
+    if let Some(path) = server_cfg.resolved_key_path() {
+        StaticKeypair::load_or_generate(&path).unwrap();
+    }
     let state = create_state(&server_cfg).unwrap();
     let app = build_router(state.clone(), &server_cfg).unwrap();
     setup_administrator(&state.db, EMAIL, PASSWORD).unwrap();
@@ -1105,7 +1113,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let agent_cfg = AgentConfig {
         server_url: format!("ws://{addr}/ws/agent"),
         token: String::new(),
-        server_pubkey: state.server_keypair.pubkey_b64(),
+        server_pubkey: state.server_keypair().unwrap().pubkey_b64(),
         key_path: agent_key_path.to_str().unwrap().to_string(),
         interfaces,
         interface_map,

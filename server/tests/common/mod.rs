@@ -53,3 +53,25 @@ pub async fn log_out(app: &Router, session: &str) -> Response {
         .await
         .unwrap()
 }
+
+pub async fn browser_setup(
+    app: &Router,
+    origin: &str,
+    token: &str,
+    login: &str,
+    identity: &str,
+) -> axum::response::Response {
+    let body = serde_json::json!({
+        "token": token, "login": login, "password": PASSWORD, "identity": identity,
+    });
+    app.clone()
+        .oneshot(
+            Request::post("/api/auth/setup")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}

@@ -1,14 +1,20 @@
-use rusqlite::{params, OptionalExtension, Result};
+use opnsense_shared::noise::NoiseError;
+use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
+use subtle::ConstantTimeEq;
 
 use super::Database;
+use crate::state::now_unix_ms;
+
+pub(crate) enum BootstrapOutcome<T> {
+    Created(T),
+    AlreadyConfigured,
+    InvalidToken,
+    IdentityError(NoiseError),
+}
 
 impl Database {
     pub(crate) fn administrator_exists(&self) -> Result<bool> {
-        self.conn.lock().unwrap().query_row(
-            "SELECT EXISTS (SELECT 1 FROM administrator WHERE id = 1)",
-            [],
-            |row| row.get(0),
-        )
+        has_administrator(&self.conn.lock().unwrap())
     }
 
     pub(crate) fn administrator_credentials(&self) -> Result<Option<(String, String)>> {
@@ -23,13 +29,81 @@ impl Database {
             .optional()
     }
 
-    pub(crate) fn create_administrator(&self, email: &str, password_hash: &str) -> Result<bool> {
-        let inserted = self.conn.lock().unwrap().execute(
-            "INSERT INTO administrator (id, email, password_hash) VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO NOTHING",
-            params![email, password_hash],
-        )?;
-        Ok(inserted == 1)
+    pub(crate) fn create_administrator(&self, login: &str, password_hash: &str) -> Result<bool> {
+        self.with_setup_write(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if has_administrator(&tx)? {
+                return Ok(false);
+            }
+            finish_setup(&tx, login, password_hash)?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn requires_server_identity(&self) -> Result<bool> {
+        self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS (SELECT 1 FROM adopted_agents) OR EXISTS (SELECT 1 FROM openwrt_aps)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn issue_bootstrap_token(&self, hash: &[u8], expires_at_ms: i64) -> Result<bool> {
+        self.with_setup_write(|conn| {
+            let inserted = conn.execute(
+                "INSERT INTO admin_bootstrap (id, token_hash, expires_at_ms)
+                 SELECT 1, ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM administrator)
+                 ON CONFLICT (id) DO UPDATE SET token_hash = excluded.token_hash,
+                                               expires_at_ms = excluded.expires_at_ms",
+                params![hash, expires_at_ms],
+            )?;
+            Ok(inserted == 1)
+        })
+    }
+
+    pub(crate) fn bootstrap_matches(&self, hash: &[u8], now_ms: i64) -> Result<bool> {
+        bootstrap_matches(&self.conn.lock().unwrap(), hash, now_ms)
+    }
+
+    pub(crate) fn bootstrap_administrator<T>(
+        &self,
+        hash: &[u8],
+        login: &str,
+        password_hash: &str,
+        prepare_identity: impl FnOnce() -> std::result::Result<T, NoiseError>,
+    ) -> Result<BootstrapOutcome<T>> {
+        self.with_setup_write(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if has_administrator(&tx)? {
+                return Ok(BootstrapOutcome::AlreadyConfigured);
+            }
+            if !bootstrap_matches(&tx, hash, now_unix_ms())? {
+                return Ok(BootstrapOutcome::InvalidToken);
+            }
+            let identity = match prepare_identity() {
+                Ok(identity) => identity,
+                Err(err) => return Ok(BootstrapOutcome::IdentityError(err)),
+            };
+            finish_setup(&tx, login, password_hash)?;
+            tx.commit()?;
+            Ok(BootstrapOutcome::Created(identity))
+        })
+    }
+
+    fn with_setup_write<T>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
+        let mut conn = self.conn.lock().unwrap();
+        // Durably commit setup and token changes without changing telemetry's flush policy.
+        let previous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let result = operation(&mut conn);
+        if let Err(err) = conn.pragma_update(None, "synchronous", previous) {
+            tracing::warn!(error = %err, "could not restore SQLite synchronous setting after setup");
+        }
+        result
     }
 
     pub(crate) fn create_admin_session(
@@ -75,4 +149,31 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+fn has_administrator(conn: &Connection) -> Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM administrator)", [], |row| {
+        row.get(0)
+    })
+}
+
+fn bootstrap_matches(conn: &Connection, hash: &[u8], now_ms: i64) -> Result<bool> {
+    let expected: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT token_hash FROM admin_bootstrap WHERE id = 1 AND expires_at_ms > ?1",
+            [now_ms],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(expected.is_some_and(|expected| bool::from(expected.as_slice().ct_eq(hash))))
+}
+
+fn finish_setup(conn: &Connection, login: &str, password_hash: &str) -> Result<()> {
+    // Keep the existing column so email-based accounts migrate without a schema change.
+    conn.execute(
+        "INSERT INTO administrator (id, email, password_hash) VALUES (1, ?1, ?2)",
+        params![login, password_hash],
+    )?;
+    conn.execute("DELETE FROM admin_bootstrap", [])?;
+    Ok(())
 }

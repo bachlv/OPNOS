@@ -2,6 +2,7 @@ mod agent_session;
 mod api;
 mod auth;
 pub mod db;
+mod identity;
 mod presence;
 pub mod state;
 
@@ -9,13 +10,13 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::{middleware, Router};
-use opnsense_shared::noise::{StaticKeypair, NOISE_PATTERN};
+use opnsense_shared::noise::StaticKeypair;
 use tower_http::services::{ServeDir, ServeFile};
-use tracing::info;
 
 use crate::db::Database;
+use crate::identity::NoiseIdentity;
 use crate::state::AppState;
-pub use auth::setup_administrator;
+pub use auth::{issue_bootstrap_token, setup_administrator};
 
 pub const DEFAULT_DB_FLUSH_INTERVAL_SECS: u64 = 300;
 
@@ -90,7 +91,7 @@ pub fn parse_csv_keys(raw: &str) -> Vec<String> {
 }
 
 pub fn build_router(state: Arc<AppState>, config: &ServerConfig) -> Result<Router, String> {
-    let auth = auth::WebAuth::new(state.db.clone(), &config.web_origin)?;
+    let auth = auth::WebAuth::new(state.clone(), &config.web_origin)?;
     let operator = api::operator_routes()
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
@@ -112,33 +113,35 @@ pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, String> {
     let db = Database::open(&config.db_path)
         .map_err(|e| format!("failed to open SQLite database {}: {e}", config.db_path))?;
 
-    let (server_keypair, generated, key_desc) = match config.resolved_key_path() {
+    let identity = match config.resolved_key_path() {
         Some(path) => {
-            let (kp, created) = StaticKeypair::load_or_generate(&path).map_err(|e| {
-                format!("failed to load/generate server key {}: {e}", path.display())
-            })?;
-            (kp, created, path.display().to_string())
+            let identity = NoiseIdentity::open(path.clone())
+                .map_err(|e| format!("failed to load server key {}: {e}", path.display()))?;
+            if db
+                .requires_server_identity()
+                .map_err(|err| err.to_string())?
+                && identity.current().is_none()
+            {
+                return Err(format!(
+                    "Restore the server Noise key at {}",
+                    path.display()
+                ));
+            }
+            if db.administrator_exists().map_err(|err| err.to_string())? {
+                identity.initialize(true).map_err(|err| err.to_string())?;
+            }
+            identity
         }
-        None => {
-            let kp = StaticKeypair::generate()
-                .map_err(|e| format!("failed to generate ephemeral server key: {e}"))?;
-            (kp, true, ":memory:".to_string())
-        }
+        None => NoiseIdentity::ready(
+            StaticKeypair::generate()
+                .map_err(|e| format!("failed to generate ephemeral server key: {e}"))?,
+        ),
     };
 
-    info!(
-        protocol = NOISE_PATTERN,
-        key_path = %key_desc,
-        generated,
-        server_pubkey = %server_keypair.pubkey_b64(),
-        server_fingerprint = %server_keypair.fingerprint(),
-        "initialized Noise_IK server static identity"
-    );
-
-    Ok(AppState::new_with_noise(
+    Ok(AppState::new_with_identity(
         config.agent_token.clone(),
         db,
-        server_keypair,
+        identity,
         config.allowed_agent_pubkeys.clone(),
     ))
 }

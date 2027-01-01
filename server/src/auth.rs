@@ -15,36 +15,29 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use cookie::{Cookie, SameSite};
 use email_address::EmailAddress;
+use opnsense_shared::noise::NoiseError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Semaphore};
 use url::{Host, Url};
 
-use crate::db::Database;
+use crate::db::{BootstrapOutcome, Database};
 use crate::state::{now_unix_ms, AppState};
 
 const SESSION_TTL: cookie::time::Duration = cookie::time::Duration::hours(8);
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_ATTEMPTS: usize = 5;
 const MAX_PASSWORD_BYTES: usize = 1024;
+const BOOTSTRAP_TTL_MS: i64 = 30 * 60 * 1000;
 
-pub fn setup_administrator(db: &Database, email: &str, password: &str) -> Result<(), String> {
-    let email = normalize_email(email).ok_or("Enter a valid administrator email address.")?;
-    if !(15..=MAX_PASSWORD_BYTES).contains(&password.chars().count())
-        || password.len() > MAX_PASSWORD_BYTES
-    {
-        return Err("Use a password with at least 15 characters and at most 1024 bytes.".into());
-    }
-
+pub fn setup_administrator(db: &Database, login: &str, password: &str) -> Result<(), String> {
+    let login = validate_setup_credentials(login, password)?;
     if db.administrator_exists().map_err(|err| err.to_string())? {
         return Err("An administrator already exists for this database.".into());
     }
-    let salt = SaltString::encode_b64(&random_bytes::<16>()?).map_err(|err| err.to_string())?;
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|err| err.to_string())?;
+    let hash = hash_password(password)?;
     if !db
-        .create_administrator(&email, &hash.to_string())
+        .create_administrator(&login, &hash)
         .map_err(|err| err.to_string())?
     {
         return Err("An administrator already exists for this database.".into());
@@ -52,9 +45,53 @@ pub fn setup_administrator(db: &Database, email: &str, password: &str) -> Result
     Ok(())
 }
 
-fn normalize_email(email: &str) -> Option<String> {
-    let email = email.trim();
-    (email.len() <= 254 && EmailAddress::is_valid(email)).then(|| email.to_ascii_lowercase())
+pub fn issue_bootstrap_token(db: &Database) -> Result<String, String> {
+    let token = random_bytes::<32>()?;
+    if !db
+        .issue_bootstrap_token(&Sha256::digest(token), now_unix_ms() + BOOTSTRAP_TTL_MS)
+        .map_err(|err| err.to_string())?
+    {
+        return Err("An administrator already exists for this database.".into());
+    }
+    Ok(URL_SAFE_NO_PAD.encode(token))
+}
+
+fn validate_setup_credentials(login: &str, password: &str) -> Result<String, &'static str> {
+    let login = normalize_login(login)
+        .ok_or("Enter an email address or a username with 3–64 letters, digits, dots, hyphens or underscores.")?;
+    if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 15 {
+        return Err("Use a password with at least 15 characters and at most 1024 bytes.");
+    }
+    Ok(login)
+}
+
+fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::encode_b64(&random_bytes::<16>()?).map_err(|err| err.to_string())?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|err| err.to_string())
+}
+
+fn normalize_login(login: &str) -> Option<String> {
+    let login = login.trim();
+    let valid = if login.contains('@') {
+        login.len() <= 254 && EmailAddress::is_valid(login)
+    } else {
+        (3..=64).contains(&login.len())
+            && login
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    };
+    valid.then(|| login.to_ascii_lowercase())
+}
+
+fn opaque_token_hash(value: &str) -> Option<[u8; 32]> {
+    let mut token = [0; 32];
+    if value.len() != 43 || URL_SAFE_NO_PAD.decode_slice(value, &mut token).ok()? != token.len() {
+        return None;
+    }
+    Some(Sha256::digest(token).into())
 }
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
@@ -64,6 +101,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
 }
 
 pub(crate) struct WebAuth {
+    app: Arc<AppState>,
     db: Database,
     origin: String,
     secure_cookie: bool,
@@ -73,7 +111,7 @@ pub(crate) struct WebAuth {
 }
 
 impl WebAuth {
-    pub(crate) fn new(db: Database, origin: &str) -> Result<Arc<Self>, String> {
+    pub(crate) fn new(app: Arc<AppState>, origin: &str) -> Result<Arc<Self>, String> {
         let url = Url::parse(origin).map_err(|_| "WEB_ORIGIN must be an HTTP(S) origin")?;
         if !url.username().is_empty()
             || url.password().is_some()
@@ -96,7 +134,8 @@ impl WebAuth {
         };
         let (session_changes, _) = watch::channel(());
         Ok(Arc::new(Self {
-            db,
+            db: app.db.clone(),
+            app,
             origin: url.origin().ascii_serialization(),
             secure_cookie,
             session_changes,
@@ -153,18 +192,10 @@ impl WebAuth {
             .filter_map(Result::ok)
             .filter(|cookie| cookie.name() == self.cookie_name());
         let cookie = cookies.next()?;
-        if cookies.next().is_some() || cookie.value().len() != 43 {
+        if cookies.next().is_some() {
             return None;
         }
-        let mut token = [0; 32];
-        if URL_SAFE_NO_PAD
-            .decode_slice(cookie.value(), &mut token)
-            .ok()?
-            != token.len()
-        {
-            return None;
-        }
-        Some(Sha256::digest(token).into())
+        opaque_token_hash(cookie.value())
     }
 
     fn session(self: &Arc<Self>, headers: &HeaderMap) -> rusqlite::Result<Option<AdminSession>> {
@@ -232,6 +263,7 @@ impl AdminSession {
 pub(crate) fn routes(auth: Arc<WebAuth>) -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/auth/session", get(session_status))
+        .route("/api/auth/setup", post(browser_setup))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .layer(DefaultBodyLimit::max(8 * 1024))
@@ -292,8 +324,110 @@ async fn session_status(
 
 #[derive(Deserialize)]
 struct Login {
-    email: String,
+    #[serde(alias = "email")]
+    login: String,
     password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IdentitySetup {
+    Generate,
+    Reuse,
+}
+
+#[derive(Deserialize)]
+struct SetupRequest {
+    token: String,
+    login: String,
+    password: String,
+    identity: IdentitySetup,
+}
+
+#[derive(Serialize)]
+struct PublicIdentity {
+    server_pubkey: String,
+    server_fingerprint: String,
+}
+
+async fn browser_setup(
+    State(auth): State<Arc<WebAuth>>,
+    headers: HeaderMap,
+    Json(request): Json<SetupRequest>,
+) -> Result<(StatusCode, Json<PublicIdentity>), Response> {
+    auth.check_origin(&headers)?;
+    if auth.db.administrator_exists().map_err(auth_unavailable)? {
+        return Err(setup_complete());
+    }
+    let token_hash = opaque_token_hash(&request.token).ok_or_else(invalid_bootstrap_token)?;
+    if !auth
+        .db
+        .bootstrap_matches(&token_hash, now_unix_ms())
+        .map_err(auth_unavailable)?
+    {
+        return Err(invalid_bootstrap_token());
+    }
+    let login = validate_setup_credentials(&request.login, &request.password)
+        .map_err(|error| error_response(StatusCode::BAD_REQUEST, error))?;
+    let permit = auth
+        .password_check
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Setup is in progress. Try again shortly.",
+            )
+        })?;
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let password_hash = hash_password(&request.password)?;
+        auth.db
+            .bootstrap_administrator(&token_hash, &login, &password_hash, || {
+                let keypair = auth
+                    .app
+                    .identity
+                    .initialize(matches!(request.identity, IdentitySetup::Generate))?;
+                Ok(PublicIdentity {
+                    server_pubkey: keypair.pubkey_b64(),
+                    server_fingerprint: keypair.fingerprint(),
+                })
+            })
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(auth_unavailable)?
+    .map_err(auth_unavailable)?;
+
+    match outcome {
+        BootstrapOutcome::Created(identity) => Ok((StatusCode::CREATED, Json(identity))),
+        BootstrapOutcome::AlreadyConfigured => Err(setup_complete()),
+        BootstrapOutcome::InvalidToken => Err(invalid_bootstrap_token()),
+        BootstrapOutcome::IdentityError(NoiseError::Io(err))
+            if err.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "Provision the server Noise key first, or select Generate on server.",
+            ))
+        }
+        BootstrapOutcome::IdentityError(err) => Err(auth_unavailable(err)),
+    }
+}
+
+fn setup_complete() -> Response {
+    error_response(
+        StatusCode::CONFLICT,
+        "Administrator setup is already complete.",
+    )
+}
+
+fn invalid_bootstrap_token() -> Response {
+    error_response(
+        StatusCode::UNAUTHORIZED,
+        "The bootstrap token is invalid or expired.",
+    )
 }
 
 async fn login(
@@ -303,7 +437,7 @@ async fn login(
 ) -> Result<Response, Response> {
     auth.check_origin(&headers)?;
 
-    let Some((email, hash)) = auth
+    let Some((login, hash)) = auth
         .db
         .administrator_credentials()
         .map_err(auth_unavailable)?
@@ -313,7 +447,7 @@ async fn login(
             "Administrator setup is required.",
         ));
     };
-    let submitted_email = normalize_email(&credentials.email);
+    let submitted_login = normalize_login(&credentials.login);
     if credentials.password.is_empty() || credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(invalid_credentials());
     }
@@ -338,7 +472,7 @@ async fn login(
     .await
     .map_err(auth_unavailable)?
     .map_err(auth_unavailable)?;
-    if !password_matches || submitted_email.as_deref() != Some(email.as_str()) {
+    if !password_matches || submitted_login.as_deref() != Some(login.as_str()) {
         return Err(invalid_credentials());
     }
 
@@ -386,7 +520,10 @@ fn login_limited() -> Response {
 }
 
 fn invalid_credentials() -> Response {
-    error_response(StatusCode::UNAUTHORIZED, "Invalid email or password.")
+    error_response(
+        StatusCode::UNAUTHORIZED,
+        "Invalid username, email or password.",
+    )
 }
 
 fn auth_unavailable(error: impl Display) -> Response {

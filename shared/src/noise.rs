@@ -1,5 +1,5 @@
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -169,56 +169,45 @@ impl StaticKeypair {
     /// new keypair and writes it to `path` with strict `0600` permissions on Unix.
     /// Returns `(keypair, was_generated)`.
     pub fn load_or_generate(path: &Path) -> Result<(Self, bool), NoiseError> {
-        if path.exists() {
-            let raw = fs::read_to_string(path)?;
-            let private = decode_key_b64(raw.trim())?;
-            let kp = Self::from_private_bytes(private)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = fs::metadata(path) {
-                    let mode = meta.permissions().mode() & 0o777;
-                    if mode & 0o077 != 0 {
-                        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-                    }
-                }
-            }
-            return Ok((kp, false));
+        match Self::load(path) {
+            Ok(keypair) => return Ok((keypair, false)),
+            Err(NoiseError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
 
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let keypair = Self::generate()?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        writeln!(file, "{}", encode_key_b64(&keypair.private))?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(path) {
+            Ok(_) => {
+                #[cfg(unix)]
+                fs::File::open(parent)?.sync_all()?;
+                Ok((keypair, true))
             }
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Self::load(path).map(|keypair| (keypair, false))
+            }
+            Err(err) => Err(err.error.into()),
         }
+    }
 
-        let kp = Self::generate()?;
-        let encoded = format!("{}\n", encode_key_b64(&kp.private));
-
+    pub fn load(path: &Path) -> Result<Self, NoiseError> {
+        let raw = fs::read_to_string(path)?;
+        let keypair = Self::from_private_bytes(decode_key_b64(raw.trim())?)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)?;
-            file.write_all(encoded.as_bytes())?;
-            file.sync_all()?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::PermissionsExt;
+            if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            }
         }
-
-        #[cfg(not(unix))]
-        {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)?;
-            file.write_all(encoded.as_bytes())?;
-            file.sync_all()?;
-        }
-
-        Ok((kp, true))
+        Ok(keypair)
     }
 }
 

@@ -2,7 +2,10 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use opnsense_server::db::Database;
-use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
+use opnsense_server::{
+    build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig,
+};
+use opnsense_shared::noise::StaticKeypair;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::info;
@@ -11,6 +14,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -20,16 +24,28 @@ async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [] => {}
-        [admin, setup, email] if admin == "admin" && setup == "setup" => {
-            if let Err(error) = configure_administrator(&config, email) {
+        [admin, setup, login] if admin == "admin" && setup == "setup" => {
+            if let Err(error) = configure_administrator(&config, login) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
             println!("Administrator account created.");
             return;
         }
+        [admin, bootstrap] if admin == "admin" && bootstrap == "bootstrap-token" => {
+            match administrator_database(&config).and_then(|db| issue_bootstrap_token(&db)) {
+                Ok(token) => println!("{token}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         _ => {
-            eprintln!("Usage: opnsense-server [admin setup EMAIL]");
+            eprintln!(
+                "Usage: opnsense-server [admin bootstrap-token | admin setup USERNAME_OR_EMAIL]"
+            );
             std::process::exit(2);
         }
     }
@@ -95,10 +111,19 @@ async fn main() {
     );
 }
 
-fn configure_administrator(config: &ServerConfig, email: &str) -> Result<(), String> {
+fn administrator_database(config: &ServerConfig) -> Result<Database, String> {
     if config.db_path == ":memory:" {
         return Err("Set DB_PATH to the server's persistent SQLite database.".into());
     }
+    Database::open(&config.db_path)
+        .map_err(|error| format!("Could not open the administrator database: {error}"))
+}
+
+fn configure_administrator(config: &ServerConfig, login: &str) -> Result<(), String> {
+    if config.db_path == ":memory:" {
+        return Err("Set DB_PATH to the server's persistent SQLite database.".into());
+    }
+    let state = create_state(config)?;
     let password = rpassword::prompt_password("Administrator password: ")
         .map_err(|error| format!("Could not read password from the terminal: {error}"))?;
     let confirmation = rpassword::prompt_password("Confirm administrator password: ")
@@ -106,9 +131,11 @@ fn configure_administrator(config: &ServerConfig, email: &str) -> Result<(), Str
     if password != confirmation {
         return Err("Passwords do not match.".into());
     }
-    let db = Database::open(&config.db_path)
-        .map_err(|error| format!("Could not open the administrator database: {error}"))?;
-    setup_administrator(&db, email, &password)
+    let path = config
+        .resolved_key_path()
+        .expect("persistent administrator database");
+    StaticKeypair::load_or_generate(&path).map_err(|error| error.to_string())?;
+    setup_administrator(&state.db, login, &password)
 }
 
 async fn shutdown_signal() {

@@ -25,6 +25,7 @@ use opnsense_shared::{
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, RwLock};
 
 use crate::db::{AdoptedAgentRow, ClientTrafficRollupRow, Database, OpenWrtApRow};
+use crate::identity::NoiseIdentity;
 
 pub const RING_CAPACITY: usize = 3600;
 pub const SPARKLINE_CAPACITY: usize = 30;
@@ -175,7 +176,7 @@ pub struct InnerState {
 
 pub struct AppState {
     pub token: String,
-    pub server_keypair: StaticKeypair,
+    pub(crate) identity: NoiseIdentity,
     pub env_allowed_pubkeys: HashSet<String>,
     pub db: Database,
     pub ubus_client: UbusClient,
@@ -197,6 +198,20 @@ impl AppState {
         token: String,
         db: Database,
         server_keypair: StaticKeypair,
+        env_allowed_pubkeys: Vec<String>,
+    ) -> Arc<Self> {
+        Self::new_with_identity(
+            token,
+            db,
+            NoiseIdentity::ready(server_keypair),
+            env_allowed_pubkeys,
+        )
+    }
+
+    pub(crate) fn new_with_identity(
+        token: String,
+        db: Database,
+        identity: NoiseIdentity,
         env_allowed_pubkeys: Vec<String>,
     ) -> Arc<Self> {
         let (live_tx, _) = broadcast::channel(256);
@@ -264,7 +279,7 @@ impl AppState {
         }
         Arc::new(Self {
             token,
-            server_keypair,
+            identity,
             env_allowed_pubkeys: env_set,
             db,
             ubus_client: UbusClient::new(),
@@ -275,6 +290,16 @@ impl AppState {
             rpc_seq: AtomicU64::new(1),
             flush_lock: Mutex::new(()),
         })
+    }
+
+    pub fn server_keypair(&self) -> Option<&StaticKeypair> {
+        self.identity.current()
+    }
+
+    fn server_private_key(&self) -> Result<&[u8; 32], String> {
+        self.server_keypair()
+            .map(StaticKeypair::private_bytes)
+            .ok_or_else(|| "Server Noise identity is not initialized".to_string())
     }
 
     pub fn next_conn_id(&self) -> u64 {
@@ -515,12 +540,13 @@ impl AppState {
         }
 
         let pending_agents: Vec<PendingAgentInfo> = st.pending_agents.values().cloned().collect();
+        let keypair = self.server_keypair();
 
         TransportStatus {
             protocol: NOISE_PATTERN.to_string(),
             encrypted: true,
-            server_pubkey: self.server_keypair.pubkey_b64(),
-            server_fingerprint: self.server_keypair.fingerprint(),
+            server_pubkey: keypair.map(StaticKeypair::pubkey_b64).unwrap_or_default(),
+            server_fingerprint: keypair.map(StaticKeypair::fingerprint).unwrap_or_default(),
             active_agent_pubkey: active_pubkey,
             active_agent_fingerprint: active_fp,
             adopted_agents: adopted_list,
@@ -1304,13 +1330,15 @@ impl AppState {
     // --- OpenWrt Access Point Management & Topology ---
 
     fn decrypt_ap_configs_locked(&self, st: &InnerState, enabled_only: bool) -> Vec<OpenWrtApConfig> {
+        let Ok(private_key) = self.server_private_key() else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(st.openwrt_aps.len());
         for row in &st.openwrt_aps {
             if enabled_only && !row.enabled {
                 continue;
             }
-            let password = match decrypt_secret(self.server_keypair.private_bytes(), &row.password_enc)
-            {
+            let password = match decrypt_secret(private_key, &row.password_enc) {
                 Ok(p) => p,
                 Err(err) => {
                     tracing::warn!(ap_id = %row.id, error = %err, "failed to decrypt OpenWrt AP password");
@@ -1427,7 +1455,7 @@ impl AppState {
             return Err("ubus password is required".to_string());
         }
         let uplink_mode = validate_uplink_mode(&req.uplink_mode, None)?;
-        let password_enc = encrypt_secret(self.server_keypair.private_bytes(), &req.password)?;
+        let password_enc = encrypt_secret(self.server_private_key()?, &req.password)?;
         let now_ms = now_unix_ms();
         let id = generate_ap_id(&name);
 
@@ -1497,7 +1525,7 @@ impl AppState {
 
         let password_enc = match req.password.as_deref() {
             Some(p) if !p.trim().is_empty() => {
-                encrypt_secret(self.server_keypair.private_bytes(), p)?
+                encrypt_secret(self.server_private_key()?, p)?
             }
             _ => existing.password_enc.clone(),
         };
@@ -1609,7 +1637,7 @@ impl AppState {
                         .map(|r| r.password_enc.clone())
                 }
                 .ok_or_else(|| "referenced AP not found".to_string())?;
-                decrypt_secret(self.server_keypair.private_bytes(), &enc)?
+                decrypt_secret(self.server_private_key()?, &enc)?
             }
         };
 

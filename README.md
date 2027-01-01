@@ -59,21 +59,23 @@ Missing optional components (such as `dpinger` sockets, `dnsmasq`, or the OUI da
 Try the full stack locally with synthetic data — no OPNsense box needed:
 
 ```sh
-# Once, from the repository root. Enter and confirm a password of at least 15 characters.
-DB_PATH=./dev.db cargo run -p opnsense-server -- admin setup admin@example.com
-
-# Terminal 1: Start the collector & API server (auto-generates ./dev-server.key and logs server_pubkey)
+# Terminal 1: Start the collector & API server
 make dev-server
 
-# Terminal 2: Start the mock agent pinned to the server's Base64 X25519 public key
-# (Then sign in and click "Adopt" in the UI banner)
-AGENT_SERVER_PUBKEY="<server_pubkey_from_terminal_1>" make dev-agent
+# Terminal 2: Get a fresh setup token against the same database
+DB_PATH=./dev.db cargo run -p opnsense-server -- admin bootstrap-token
 
 # Terminal 3: Start the Vite dev server (proxies /api and /ws to 127.0.0.1:8090)
 cd web && pnpm install && pnpm dev
 ```
 
-Open `http://localhost:5173` and sign in with the administrator email and password. If serving the built UI directly on `http://localhost:8090`, set `WEB_ORIGIN=http://localhost:8090` when running `make dev-server`.
+Open `http://localhost:5173`, enter the token, choose a username or email and a password, and select **Generate on server if needed**. Setup displays the Base64 Noise public key. Start the mock agent in a terminal at the repository root, then sign in and select **Adopt** in the console.
+
+```sh
+AGENT_SERVER_PUBKEY="<public_key_from_setup>" make dev-agent
+```
+
+If serving the built UI directly on `http://localhost:8090`, set `WEB_ORIGIN=http://localhost:8090` when running `make dev-server`.
 
 ### 2. Build Release Binaries
 
@@ -98,13 +100,16 @@ Release artifacts are written to:
    ```sh
    docker build -f deploy/truenas/Dockerfile -t opnsense-os:latest .
    ```
-2. Adjust the bind IP and reverse proxy labels in [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml), and set `WEB_ORIGIN` to the exact HTTPS browser origin, including a non-default port if used. From an owner-controlled terminal, provision the administrator in the same SQLite volume the server will use, then start the service:
+2. Adjust the bind IP and reverse proxy labels in [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml), and set `WEB_ORIGIN` to the exact HTTPS browser origin, including a non-default port if used. Start the service and retrieve a bootstrap token from an owner-controlled terminal.
    ```sh
-   docker compose -f deploy/truenas/compose.yaml run --rm --no-deps opnsense-os \
-     admin setup admin@example.com
    docker compose -f deploy/truenas/compose.yaml up -d
+   docker compose -f deploy/truenas/compose.yaml exec opnsense-os \
+     /app/opnsense-server admin bootstrap-token
    ```
-3. Sign in at the configured web origin. On first boot, `opnsense-server` auto-generates a persistent static X25519 keypair in `/data/server.key` (`0600`) and prints its Base64 `server_pubkey` and short fingerprint in startup logs. Signed-in operators can also find them in the Overview sidebar and at `GET /api/transport`.
+3. Open the configured web origin. Enter the token, choose the administrator login and password, and select how to initialize the Noise identity.
+   - **Generate on server if needed** creates a persistent X25519 key at `SERVER_KEY_PATH` (normally `/data/server.key`) with mode `0600` when a key is absent. An existing key is reused.
+   - **Use the key provisioned on the server** loads an existing Base64-encoded X25519 private key at that path. Put the private key in place from the server terminal before submitting setup. Keep it on the server and share only the public pin.
+4. Copy the displayed Base64 public key into each agent's `AGENT_SERVER_PUBKEY` setting. The Overview sidebar and the authenticated `GET /api/transport` also show the public key and fingerprint after setup. Existing installations continue to use their configured identity and agent adoptions.
 
 ### 4. Deploy the Agent (OPNsense / FreeBSD)
 
@@ -120,7 +125,8 @@ Release artifacts are written to:
 
 ## Security & Privacy
 
-- **Administrator sign-in** uses a single account provisioned with `opnsense-server admin setup EMAIL` against the server's `DB_PATH`. The command prompts for the password and confirmation, stores an Argon2id hash in SQLite, and refuses to replace an existing administrator. The same command provisions an administrator for an existing telemetry database.
+- **Administrator setup** uses a one-time token issued by `opnsense-server admin bootstrap-token` against the same persistent `DB_PATH` the server uses. The owner command prints a fresh token valid for 30 minutes and replaces any previous token. Account creation consumes it and closes setup. Keep the token private until used. For terminal-only setup, use `opnsense-server admin setup USERNAME_OR_EMAIL` with the serving `DB_PATH` and `SERVER_KEY_PATH`.
+- **Administrator sign-in** accepts the chosen username or email regardless of ASCII letter case. The password must have at least 15 characters and at most 1024 bytes and is stored as an Argon2id hash. An existing administrator cannot be replaced through setup.
 - **Browser sessions** expire after eight hours and are invalidated at sign-out, including live WebSockets. Operator APIs require the session cookie. API mutations and browser WebSocket upgrades also require an `Origin` header matching `WEB_ORIGIN`. The unauthenticated `/healthz` exposes process liveness. The authenticated `/api/healthz` includes agent status.
 - **HTTPS and reverse proxies**. Terminate browser HTTPS at the reverse proxy and forward the original `Origin`, cookies, and `/ws/live` upgrade. Existing OIDC access controls at the proxy can continue to authorize entry to the console. OPNOS then prompts for its administrator credentials and issues its own session. Route Noise agents to `/ws/agent` without browser authentication at the proxy. Plain HTTP browser sign-in is available for loopback development.
 - **End-to-end encrypted agent transport (`Noise_IK_25519_ChaChaPoly_BLAKE2s`)**: `/ws/agent` requires a 1-RTT mutually authenticated Noise_IK handshake over WebSocket Binary frames with chunked framing for large payloads (>64 KiB). No plaintext tokens are transmitted in HTTP upgrade headers or query strings, and plaintext WebSocket frames, wrong server keys, tampered ciphertexts, replays, and unadopted agents are strictly rejected.
