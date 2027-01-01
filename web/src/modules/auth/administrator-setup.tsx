@@ -152,8 +152,8 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
               onFocus={(event) => event.currentTarget.select()}
               readOnly
             />
-            <p>Agent setting <code>AGENT_SERVER_PUBKEY</code></p>
-            <p>Fingerprint <code>{identity.server_fingerprint}</code></p>
+            <p>Agent setting <code className="font-mono">AGENT_SERVER_PUBKEY</code></p>
+            <p>Fingerprint <code className="font-mono">{identity.server_fingerprint}</code></p>
           </CardContent>
         )}
         {error && <CardContent><p role="alert" className="text-destructive">{error}</p></CardContent>}
@@ -174,7 +174,7 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
           <CardDescription>Get a one-time token from a terminal on the OPNOS server.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <code className="break-words">opnos-server admin bootstrap-token</code>
+          <code className="font-mono break-words">opnos-server admin bootstrap-token</code>
           <fieldset className="flex flex-col gap-4" disabled={pending}>
             <Field.Root className="flex flex-col gap-2">
               <Label htmlFor="bootstrap-token">Bootstrap token</Label>

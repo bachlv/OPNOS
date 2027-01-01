@@ -206,12 +206,12 @@ export function ClientDetailView({
               </div>
 
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-ink-3 tabular-nums">
-                <span className="text-blue">
+                <span className="font-mono text-blue">
                   {device.ipv4s[0] ?? device.ipv6s[0] ?? "—"}
                 </span>
-                <span>{device.mac}</span>
+                <span className="font-mono">{device.mac}</span>
                 {device.vendor && <span className="font-sans">{device.vendor}</span>}
-                <span>{device.iface}</span>
+                <span className="font-mono">{device.iface}</span>
               </div>
             </div>
           </div>
@@ -410,7 +410,7 @@ export function ClientDetailView({
                   value={
                     <span className="inline-flex items-center gap-2">
                       <VlanPill label={device.iface_label} />
-                      <span className="text-[11px] text-ink-3 tabular-nums">
+                      <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                         {device.iface}
                       </span>
                     </span>
@@ -463,7 +463,7 @@ export function ClientDetailView({
                         className="flex items-center justify-between gap-2 py-2.5"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-medium text-blue tabular-nums">
+                          <span className="font-mono text-[13px] font-medium text-blue tabular-nums">
                             {ip}
                           </span>
                           {idx === 0 && <Badge variant="blue">Primary</Badge>}
@@ -493,7 +493,7 @@ export function ClientDetailView({
                           className="flex items-center justify-between gap-2 py-2.5"
                         >
                           <div className="min-w-0">
-                            <div className="break-all text-[12px] text-ink tabular-nums">
+                            <div className="font-mono break-all text-[12px] text-ink tabular-nums">
                               {ip}
                             </div>
                             <div className="mt-0.5 text-[10px] text-ink-3">
@@ -534,7 +534,7 @@ function DetailRow({
       <div className="flex min-w-0 items-center justify-end gap-1.5">
         <TooltipHint content={hint} passive>
           <span
-            className={`truncate text-right font-medium text-ink ${mono ? "tabular-nums" : ""}`}
+            className={`truncate text-right font-medium text-ink ${mono ? "font-mono tabular-nums" : ""}`}
           >
             {value}
           </span>
