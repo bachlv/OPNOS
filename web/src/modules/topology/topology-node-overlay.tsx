@@ -1,3 +1,4 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { Fragment } from "react";
 import {
   Cable,
@@ -9,7 +10,7 @@ import {
   Server,
   Tv,
   Wifi,
-} from "lucide-react";
+} from "@/components/ui/icons";
 import { HardwareGlyph } from "@/components/hardware-glyph";
 import { formatMbpsLabel, type SpotPath, type TopoNode } from "./topology-graph";
 
@@ -288,32 +289,36 @@ export function TopologyNodeOverlay({
             </div>
 
             {node.collapsibleKey && (node.collapsedCount ?? 0) > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleCollapse(node.collapsibleKey!);
-                }}
-                title={
+              <TooltipHint content={
                   isCollapsed
                     ? `Expand ${node.title} (${node.collapsedCount})`
                     : `Collapse ${node.title}`
-                }
-                style={{
-                  left: jLeft,
-                  top: jTop,
-                  transform: `translate(-50%, -50%) scale(${Math.min(1.18, 1 / Math.max(0.45, zoom))})`,
-                }}
-                className="absolute z-10 grid size-7 cursor-pointer place-items-center rounded-full opacity-80 transition-opacity hover:opacity-100"
-              >
-                <span className="grid size-4 place-items-center rounded-full bg-blue text-white shadow-xs">
-                  {isCollapsed ? (
-                    <Plus size={10} strokeWidth={2.6} />
-                  ) : (
-                    <Minus size={10} strokeWidth={2.6} />
-                  )}
-                </span>
-              </button>
+                }>
+                <button
+                  aria-label={isCollapsed
+                      ? `Expand ${node.title} (${node.collapsedCount})`
+                      : `Collapse ${node.title}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleCollapse(node.collapsibleKey!);
+                  }}
+                  style={{
+                    left: jLeft,
+                    top: jTop,
+                    transform: `translate(-50%, -50%) scale(${Math.min(1.18, 1 / Math.max(0.45, zoom))})`,
+                  }}
+                  className="absolute z-10 grid size-7 cursor-pointer place-items-center rounded-full opacity-80 transition-opacity hover:opacity-100"
+                >
+                  <span className="grid size-4 place-items-center rounded-full bg-blue text-white shadow-xs">
+                    {isCollapsed ? (
+                      <Plus size={10} strokeWidth={2.6} />
+                    ) : (
+                      <Minus size={10} strokeWidth={2.6} />
+                    )}
+                  </span>
+                </button>
+              </TooltipHint>
             )}
           </Fragment>
         );

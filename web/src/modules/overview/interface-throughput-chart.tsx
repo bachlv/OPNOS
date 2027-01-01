@@ -1,7 +1,8 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { memo, useId, useMemo, useState, type PointerEvent } from "react";
+import { ArrowDown, ArrowUp } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 import { formatBps, formatTimeShort } from "@/lib/format";
+import { PlotTooltip } from "@/components/ui/tooltip";
 import { throughputWindow, type ThroughputPoint } from "@/components/ui/charts";
 
 export interface InterfaceSeries {
@@ -138,77 +139,16 @@ function closestSample(samples: number[], target: number) {
   return low;
 }
 
-function ThroughputTooltip({
-  samples,
-  time,
-  anchorX,
-  anchorY,
-  sampleX,
-}: {
+function ThroughputTooltip({ samples, time, x, y, id }: {
   samples: Sample[];
   time: number;
-  anchorX: number;
-  anchorY: number;
-  sampleX: number;
+  x: number;
+  y: number;
+  id: string;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0, plotWidth: 0, plotHeight: 0, clipTop: 0, clipBottom: 0 });
-  useLayoutEffect(() => {
-    const tooltip = ref.current;
-    const plot = tooltip?.parentElement;
-    if (!tooltip || !plot) return;
-    const scrollPane = plot.closest("[data-scroll-pane]");
-    const measure = () => {
-      const plotTop = plot.getBoundingClientRect().top;
-      const pane = scrollPane?.getBoundingClientRect();
-      setSize({
-        width: tooltip.offsetWidth,
-        height: tooltip.offsetHeight,
-        plotWidth: plot.clientWidth,
-        plotHeight: plot.clientHeight,
-        clipTop: Math.max(0, pane?.top ?? 0) - plotTop,
-        clipBottom: Math.min(window.innerHeight, pane?.bottom ?? window.innerHeight) - plotTop,
-      });
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(tooltip);
-    observer.observe(plot);
-    window.addEventListener("scroll", measure, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("scroll", measure, true);
-    };
-  }, []);
-
-  const gap = 12;
-  const inset = 4;
-  const { width, height, plotWidth, plotHeight, clipTop, clipBottom } = size;
-  const x = anchorX * plotWidth;
-  const y = anchorY * plotHeight;
-  const right = Math.max(x, sampleX * plotWidth) + gap;
-  const left = Math.min(x, sampleX * plotWidth) - gap - width;
-  const maxLeft = Math.max(inset, plotWidth - width - inset);
-  const side = right <= maxLeft ? right : left >= inset ? left : null;
-  const above = y - height - gap;
-  const below = y + gap;
-  const minTop = Math.max(inset, clipTop + inset);
-  const maxTop = Math.max(minTop, Math.min(plotHeight, clipBottom) - height - inset);
-  // At narrow widths, stack vertically and borrow space from the scroll pane if needed.
-  const top = side !== null ? Math.max(minTop, Math.min(maxTop, y - height / 2))
-    : above >= minTop ? above
-    : below <= maxTop ? below
-    : above >= clipTop + inset ? above
-    : Math.max(clipTop + inset, Math.min(clipBottom - height - inset, below));
-  const positionX = side ?? Math.max(inset, Math.min(maxLeft, x - width / 2));
   const date = new Date(time);
-
   return (
-    <div
-      ref={ref}
-      className="pointer-events-none absolute top-0 left-0 z-10 w-max max-w-[calc(100%-0.5rem)] rounded-md border border-hairline bg-popover p-2 text-[11px] text-popover-foreground shadow-md sm:px-3"
-      style={{ transform: `translate(${positionX}px, ${top}px)` }}
-    >
+    <PlotTooltip id={id} x={x} y={y} className="block p-2 text-[11px] sm:px-3">
       <time dateTime={date.toISOString()} className="mb-1.5 block text-muted-foreground">
         {date.toLocaleDateString([], { month: "short", day: "numeric" })} · {formatTimeShort(time, true)}
       </time>
@@ -227,7 +167,7 @@ function ThroughputTooltip({
           </div>
         ))}
       </div>
-    </div>
+    </PlotTooltip>
   );
 }
 
@@ -313,6 +253,7 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
         <svg
           role="img"
           aria-label="Interface throughput, upload above zero and download below zero on the same scale"
+          aria-describedby={hoverPoints ? `${chartId}-reading` : undefined}
           aria-description={`Each half uses a scale from zero to ${formatBps(plot.max)}. Use the arrow keys to inspect readings.`}
           tabIndex={0}
           viewBox={`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`}
@@ -412,9 +353,9 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
           <ThroughputTooltip
             samples={hoverPoints}
             time={sampleTime}
-            anchorX={plotX(cursor) / PLOT_WIDTH}
-            anchorY={inspection?.source === "pointer" ? inspection.y : 0.5}
-            sampleX={cursorX / PLOT_WIDTH}
+            id={`${chartId}-reading`}
+            x={cursorX / PLOT_WIDTH * 100}
+            y={inspection?.source === "pointer" ? inspection.y * 100 : 50}
           />
         )}
       </div>

@@ -1,6 +1,7 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 // Layout and day ruler adapted from HomeLab OS (MIT). See THIRD_PARTY_NOTICES.md.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CalendarDays, History, Power, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, CalendarDays, History, Power, RefreshCw, Search } from "@/components/ui/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -139,12 +140,14 @@ function DayScale({ day, activeId, onJump }: {
                   const label = kind === "online" ? "Online" : "Offline";
                   const name = `${pad(hour)}:00 ${label}, ${rows.length}`;
                   return (
-                    <Button key={kind} size="icon-xs" variant="ghost" aria-label={name} title={name}
-                      className={cn("h-5 w-auto min-w-5 gap-0.5 px-1", tone[kind])}
-                      onClick={() => onJump(rows[0].id)}>
-                      <Power />
-                      {rows.length > 1 && <span className="hidden text-[10px] tabular-nums lg:inline">{rows.length}</span>}
-                    </Button>
+                    <TooltipHint key={kind} content={name}>
+                      <Button size="icon-xs" variant="ghost" aria-label={name}
+                        className={cn("h-5 w-auto min-w-5 gap-0.5 px-1", tone[kind])}
+                        onClick={() => onJump(rows[0].id)}>
+                        <Power />
+                        {rows.length > 1 && <span className="hidden text-[10px] tabular-nums lg:inline">{rows.length}</span>}
+                      </Button>
+                    </TooltipHint>
                   );
                 })}
               </div>
@@ -191,9 +194,9 @@ function EventRow({ row, device, open, active, toggle, onOpenActivity, onSelectD
           </span>
         </span>
         <Badge variant={row.online ? "ok" : "offline"}>{row.online ? "Online" : "Offline"}</Badge>
-        <span className="hidden md:inline truncate" title={row.network ?? undefined}>{row.network}</span>
+        <TooltipHint content={row.network ?? undefined} passive><span className="hidden md:inline truncate">{row.network}</span></TooltipHint>
         <span className={cn(wideColumn, "truncate")}>{duration}</span>
-        <span className={cn(wideColumn, "truncate")} title={row.ip ?? undefined}>{row.ip}</span>
+        <TooltipHint content={row.ip ?? undefined} passive><span className={cn(wideColumn, "truncate")}>{row.ip}</span></TooltipHint>
       </button>
       {open && (
         <div className="flex ps-[calc(var(--timeline-row-inset)+var(--timeline-time-width)+var(--timeline-column-gap)+var(--timeline-glyph-width)+var(--timeline-subject-gap))] pe-[max(8px,var(--timeline-row-inset))] flex-col items-start gap-2 pt-1 pb-3 text-xs text-ink-2">
@@ -369,7 +372,7 @@ export function TimelineView({ devices, mac, onSelectDevice, onOpenActivity, onB
                   <span className="flex size-7 items-center justify-center [&_svg]:size-7!">
                     {device.device ? <HardwareGlyph kind={inferDeviceKind(device.device)} size="sm" dim={device.device.status !== "online"} /> : <History className="size-4" />}
                   </span>
-                  <span className="truncate" title={device.name}>{device.name}</span>
+                  <TooltipHint content={device.name} passive><span className="truncate">{device.name}</span></TooltipHint>
                   {device.device && <StatusDot tone={device.device.status === "online" ? "ok" : "offline"} size="xs" />}
                 </Button>
               );

@@ -1,4 +1,4 @@
-import { Globe, Shield } from "lucide-react";
+import { Globe, Shield } from "@/components/ui/icons";
 
 /**
  * Gateway / WAN Probe Vendor Brand Icon (Cloudflare, Google, ProtonSG/VN, WAN).

@@ -1,5 +1,18 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { PlotTooltip } from "@/components/ui/tooltip";
 import { formatBps, formatTimeShort } from "@/lib/format";
+
+function inspectWithKeys(event: KeyboardEvent, index: number | null, count: number, select: (index: number | null) => void) {
+  if (event.key === "Escape") {
+    select(null);
+    return;
+  }
+  if (count === 0 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+  event.preventDefault();
+  const step = event.key === "ArrowLeft" ? -1 : 1;
+  const next = index === null ? (step < 0 ? count - 1 : 0) : index + step;
+  select(Math.max(0, Math.min(count - 1, next)));
+}
 
 export interface ThroughputPoint {
   ts: number;
@@ -85,6 +98,7 @@ export function DualBarChart({
   emptyText?: string;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
   const [measuredW, setMeasuredW] = useState(760);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -274,6 +288,9 @@ export function DualBarChart({
         <svg
           role="img"
           aria-label="Live throughput mirrored histogram: upload above baseline in blue, download below baseline in green"
+          aria-description="Use the arrow keys to inspect readings."
+          aria-describedby={activeBar ? tooltipId : undefined}
+          tabIndex={0}
           viewBox={`0 0 ${measuredW} ${svgH}`}
           width="100%"
           height={svgH}
@@ -282,12 +299,14 @@ export function DualBarChart({
           fill="none"
           className="block w-full cursor-crosshair touch-pan-y"
           onPointerMove={handlePointer}
-          onPointerDown={handlePointer}
-          onPointerLeave={() => setHoverIdx(null)}
-          onPointerCancel={() => setHoverIdx(null)}
-          onPointerUp={(e) => {
-            if (e.pointerType !== "mouse") setHoverIdx(null);
+          onPointerDown={(event) => {
+            if (event.pointerType === "touch") event.currentTarget.focus({ preventScroll: true });
+            handlePointer(event);
           }}
+          onPointerLeave={(event) => { if (event.pointerType !== "touch") setHoverIdx(null); }}
+          onPointerCancel={() => setHoverIdx(null)}
+          onBlur={() => setHoverIdx(null)}
+          onKeyDown={event => inspectWithKeys(event, hoverIdx, slotCount, setHoverIdx)}
         >
           <line
             x1={0}
@@ -353,11 +372,7 @@ export function DualBarChart({
         </svg>
 
         {activeBar && (
-          <div
-            className={`tabular-nums pointer-events-none absolute top-1.5 z-10 inline-flex items-center gap-2.5 rounded-md border border-border bg-surface/95 px-2.5 py-1 text-[11px] shadow-sm backdrop-blur-xs ${
-              activeBar.x > measuredW * 0.62 ? "left-1.5" : "right-1.5"
-            }`}
-          >
+          <PlotTooltip id={tooltipId} x={activeBar.x / measuredW * 100} y={25} className="gap-2.5 text-[11px]">
             {activeBar.ts > 0 && (
               <span className="text-ink-2">
                 {formatTimeShort(activeBar.ts, true)}
@@ -369,7 +384,7 @@ export function DualBarChart({
             <span className="font-medium text-rate-down">
               ↓ {formatBps(activeBar.down)}
             </span>
-          </div>
+          </PlotTooltip>
         )}
       </div>
 
@@ -397,8 +412,17 @@ export interface HealthSegment {
 }
 
 export function LineHealthBar({ segments }: { segments: HealthSegment[] }) {
+  const tooltipId = useId();
+  const [active, setActive] = useState<number | null>(null);
+  const current = active === null ? undefined : segments[active];
   return (
-    <div className="flex h-[6px] gap-[1.5px] overflow-hidden rounded-full">
+    <div className="relative flex h-[6px] gap-[1.5px] rounded-full"
+      role="img" aria-label="WAN link health" aria-description="Use the arrow keys to inspect each period."
+      aria-describedby={current ? tooltipId : undefined} tabIndex={0}
+      onPointerLeave={event => { if (event.pointerType !== "touch") setActive(null); }}
+      onPointerCancel={() => setActive(null)}
+      onBlur={() => setActive(null)}
+      onKeyDown={event => inspectWithKeys(event, active, segments.length, setActive)}>
       {segments.map((slot, idx) => {
         const color =
           slot.status === "outage"
@@ -411,12 +435,19 @@ export function LineHealthBar({ segments }: { segments: HealthSegment[] }) {
         return (
           <div
             key={idx}
-            className="flex-1 rounded-[1px]"
-            title={slot.tip}
+            className="flex-1 rounded-[1px] first:rounded-l-full last:rounded-r-full"
+            onPointerEnter={() => setActive(idx)}
+            onPointerDown={event => {
+              if (event.pointerType === "touch") event.currentTarget.parentElement?.focus({ preventScroll: true });
+              setActive(idx);
+            }}
             style={{ background: color }}
           />
         );
       })}
+      {current && active !== null && (
+        <PlotTooltip id={tooltipId} x={(active + 0.5) / segments.length * 100} y={50}>{current.tip}</PlotTooltip>
+      )}
     </div>
   );
 }
@@ -598,6 +629,12 @@ export function LatencySparkline({
 
   const active = hoverIdx !== null && pts[hoverIdx] ? pts[hoverIdx] : null;
   const activeTs = hoverIdx !== null && timestamps ? timestamps[hoverIdx] : undefined;
+  const tooltipId = `lat-${uid}-reading`;
+  const inspect = (event: PointerEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+    setHoverIdx(Math.round(ratio * (pts.length - 1)));
+  };
 
   return (
     <div ref={wrapRef} className="relative w-full select-none" style={{ height }}>
@@ -608,19 +645,24 @@ export function LatencySparkline({
       ) : (
         <>
           <svg
+            role="img"
+            aria-label="Gateway round-trip latency"
+            aria-description="Use the arrow keys to inspect readings."
+            aria-describedby={active ? tooltipId : undefined}
+            tabIndex={0}
             viewBox={`0 0 ${width} ${height}`}
             width={width}
             height={height}
-            className="block w-full cursor-crosshair"
-            onPointerMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(
-                0,
-                Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)),
-              );
-              setHoverIdx(Math.round(ratio * (pts.length - 1)));
+            className="block w-full cursor-crosshair touch-pan-y"
+            onPointerMove={inspect}
+            onPointerDown={event => {
+              if (event.pointerType === "touch") event.currentTarget.focus({ preventScroll: true });
+              inspect(event);
             }}
-            onPointerLeave={() => setHoverIdx(null)}
+            onPointerLeave={event => { if (event.pointerType !== "touch") setHoverIdx(null); }}
+            onPointerCancel={() => setHoverIdx(null)}
+            onBlur={() => setHoverIdx(null)}
+            onKeyDown={event => inspectWithKeys(event, hoverIdx, pts.length, setHoverIdx)}
           >
             <defs>
               <linearGradient id={`lat-${uid}`} x1="0" y1="0" x2="0" y2="1">
@@ -670,16 +712,10 @@ export function LatencySparkline({
             )}
           </svg>
           {active && (
-            <div
-              className="tabular-nums pointer-events-none absolute top-1 rounded-[5px] border border-border bg-surface/95 px-1.5 py-0.5 text-[10px] font-medium text-ink shadow-xs"
-              style={{
-                left: active.x > width * 0.55 ? 4 : undefined,
-                right: active.x <= width * 0.55 ? 4 : undefined,
-              }}
-            >
+            <PlotTooltip id={tooltipId} x={active.x / width * 100} y={active.y / height * 100} className="text-[10px]">
               {activeTs ? `${formatTimeShort(activeTs, true)} · ` : ""}
               {active.v.toFixed(1)} ms
-            </div>
+            </PlotTooltip>
           )}
         </>
       )}

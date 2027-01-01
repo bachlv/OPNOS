@@ -1,5 +1,6 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { useMemo, useState } from "react";
-import { ChevronRight, Search, X } from "lucide-react";
+import { ChevronRight, Search, X } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -96,21 +97,23 @@ function ClientTableRow({
               >
                 {displayName}
               </Button>
-              <span
-                className={cn(
-                  "inline-block size-1.5 shrink-0 rounded-full",
-                  isOnline ? "bg-ok" : "bg-border-strong",
-                )}
-                title={isOnline ? "Online" : "Offline / Stale"}
-              />
+              <TooltipHint content={isOnline ? "Online" : "Offline / Stale"} passive>
+                <span
+                  className={cn(
+                    "inline-block size-1.5 shrink-0 rounded-full",
+                    isOnline ? "bg-ok" : "bg-border-strong",
+                  )}
+                />
+              </TooltipHint>
             </div>
             {subtitle && (
-              <div
-                className="truncate text-[11px] text-ink-3 tabular-nums"
-                title={subtitle}
-              >
-                {subtitle}
-              </div>
+              <TooltipHint content={subtitle} passive>
+                <div
+                  className="truncate text-[11px] text-ink-3 tabular-nums"
+                >
+                  {subtitle}
+                </div>
+              </TooltipHint>
             )}
           </div>
         </div>

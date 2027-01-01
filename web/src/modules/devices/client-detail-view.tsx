@@ -1,5 +1,6 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, History } from "lucide-react";
+import { ArrowLeft, History } from "@/components/ui/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -432,13 +433,13 @@ export function ClientDetailView({
                 <DetailRow
                   label="First Seen"
                   value={formatRelativeTime(device.first_seen_unix_ms)}
-                  title={formatTimestampExact(device.first_seen_unix_ms)}
+                  hint={formatTimestampExact(device.first_seen_unix_ms)}
                   mono
                 />
                 <DetailRow
                   label="Last Seen"
                   value={formatRelativeTime(device.last_seen_unix_ms)}
-                  title={formatTimestampExact(device.last_seen_unix_ms)}
+                  hint={formatTimestampExact(device.last_seen_unix_ms)}
                   mono
                 />
               </div>
@@ -518,25 +519,26 @@ function DetailRow({
   label,
   value,
   copyValue,
-  title,
+  hint,
   mono = false,
 }: {
   label: string;
   value: ReactNode;
   copyValue?: string;
-  title?: string;
+  hint?: string;
   mono?: boolean;
 }) {
   return (
     <div className="flex min-h-[38px] items-center justify-between gap-3 py-2 text-[12px]">
       <span className="shrink-0 text-ink-2">{label}</span>
       <div className="flex min-w-0 items-center justify-end gap-1.5">
-        <span
-          className={`truncate text-right font-medium text-ink ${mono ? "tabular-nums" : ""}`}
-          title={title}
-        >
-          {value}
-        </span>
+        <TooltipHint content={hint} passive>
+          <span
+            className={`truncate text-right font-medium text-ink ${mono ? "tabular-nums" : ""}`}
+          >
+            {value}
+          </span>
+        </TooltipHint>
         {copyValue && <CopyButton value={copyValue} label={`Copy ${label}`} />}
       </div>
     </div>

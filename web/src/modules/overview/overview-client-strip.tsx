@@ -1,3 +1,4 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { formatClientRateCompact, friendlyHostname, middleEllipsis } from "@/lib/format";
@@ -31,23 +32,24 @@ const ClientTile = memo(function ClientTile({
   const idleLabel = ipv4 ? `${iface_label} · ${ipv4.replace(/^192\.168\./, ".")}` : iface_label;
 
   return (
-    <button
-      type="button"
-      onClick={() => onSelect({ mac })}
-      className="group flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-md px-1 py-1 text-center hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
-      title={`${hostname ?? mac} (${iface_label} · ${ipv4 ?? mac})`}
-    >
-      <div className="flex size-11 max-w-full items-center justify-center rounded-[var(--o5-r-ctrl)] bg-subtle p-1.5 transition-transform group-hover:scale-105 motion-reduce:transition-none">
-        <HardwareGlyph kind={inferDeviceKind({ hostname, vendor, iface_label })} size="sm" dim={!online} />
-      </div>
-      <span className="max-w-full text-[12px] text-ink [overflow-wrap:anywhere]">{displayName}</span>
-      <span className={cn(
-        "max-w-full text-[11px] tabular-nums [overflow-wrap:anywhere]",
-        direction === "down" ? "text-rate-down" : direction === "up" ? "text-rate-up" : "text-ink-3",
-      )}>
-        {direction === null ? idleLabel : `${direction === "down" ? "↓" : "↑"} ${formatClientRateCompact(rate)}`}
-      </span>
-    </button>
+    <TooltipHint content={`${hostname ?? mac} (${iface_label} · ${ipv4 ?? mac})`}>
+      <button
+        type="button"
+        onClick={() => onSelect({ mac })}
+        className="group flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-md px-1 py-1 text-center hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <div className="flex size-11 max-w-full items-center justify-center rounded-[var(--o5-r-ctrl)] bg-subtle p-1.5 transition-transform group-hover:scale-105 motion-reduce:transition-none">
+          <HardwareGlyph kind={inferDeviceKind({ hostname, vendor, iface_label })} size="sm" dim={!online} />
+        </div>
+        <span className="max-w-full text-[12px] text-ink [overflow-wrap:anywhere]">{displayName}</span>
+        <span className={cn(
+          "max-w-full text-[11px] tabular-nums [overflow-wrap:anywhere]",
+          direction === "down" ? "text-rate-down" : direction === "up" ? "text-rate-up" : "text-ink-3",
+        )}>
+          {direction === null ? idleLabel : `${direction === "down" ? "↓" : "↑"} ${formatClientRateCompact(rate)}`}
+        </span>
+      </button>
+    </TooltipHint>
   );
 });
 

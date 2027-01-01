@@ -1,6 +1,7 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { cardScrollbar } from "@/lib/scroll-styles";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Pause, Play, Search, Trash2, X } from "lucide-react";
+import { Activity, Pause, Play, Search, Trash2, X } from "@/components/ui/icons";
 import { Badge, type badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -340,12 +341,13 @@ export function ClientLivePanel({
                         <DomainGlyph host={f.destination} action={f.action} size={18} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div
-                          className="truncate font-medium text-ink tabular-nums"
-                          title={fullTitle}
-                        >
-                          {destLabel}
-                        </div>
+                        <TooltipHint content={fullTitle} passive>
+                          <div
+                            className="truncate font-medium text-ink tabular-nums"
+                          >
+                            {destLabel}
+                          </div>
+                        </TooltipHint>
                         <div className="mt-0.5 flex flex-nowrap items-center gap-2 overflow-hidden text-[11px] text-ink-3">
                           <span className="shrink-0">{f.protocol}</span>
                           <span className={`shrink-0 font-medium whitespace-nowrap ${egressColor}`}>
@@ -355,16 +357,17 @@ export function ClientLivePanel({
                             <span className="min-w-0 truncate">{f.state}</span>
                           )}
                           {lastActiveLabel && (
-                            <span
-                              title={lastActiveExact}
-                              className={`shrink-0 whitespace-nowrap tabular-nums ${
-                                flowSort === "recent" && lastActiveLabel === "now"
-                                  ? "text-ink-2"
-                                  : "text-ink-3"
-                              }`}
-                            >
-                              {lastActiveLabel}
-                            </span>
+                            <TooltipHint content={lastActiveExact} passive>
+                              <span
+                                className={`shrink-0 whitespace-nowrap tabular-nums ${
+                                  flowSort === "recent" && lastActiveLabel === "now"
+                                    ? "text-ink-2"
+                                    : "text-ink-3"
+                                }`}
+                              >
+                                {lastActiveLabel}
+                              </span>
+                            </TooltipHint>
                           )}
                         </div>
                       </div>
@@ -412,17 +415,18 @@ export function ClientLivePanel({
               <span>{dnsPaused ? "Resume" : "Pause"}</span>
             </Button>
             {dnsRows.length > 0 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={() => setDnsRows([])}
-                title="Clear DNS list"
-                aria-label="Clear DNS list"
-                className="size-[var(--o5-ctrl-h)] border-border bg-surface text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
+              <TooltipHint content="Clear DNS list">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setDnsRows([])}
+                  aria-label="Clear DNS list"
+                  className="size-[var(--o5-ctrl-h)] border-border bg-surface text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </TooltipHint>
             )}
           </div>
         </div>
@@ -489,30 +493,33 @@ export function ClientLivePanel({
                         className="size-1.5 shrink-0 rounded-full"
                         style={{ backgroundColor: meta.dotColor }}
                       />
-                      <span
-                        className="truncate font-medium text-ink tabular-nums"
-                        title={row.domain}
-                      >
-                        {row.domain}
-                      </span>
+                      <TooltipHint content={row.domain} passive>
+                        <span
+                          className="truncate font-medium text-ink tabular-nums"
+                        >
+                          {row.domain}
+                        </span>
+                      </TooltipHint>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
                       {row.answer && (
-                        <span
-                          className="hidden max-w-[152px] truncate text-[11px] text-ink-3 tabular-nums sm:inline"
-                          title={row.answer}
-                        >
-                          {row.answer}
-                        </span>
+                        <TooltipHint content={row.answer} passive>
+                          <span
+                            className="hidden max-w-[152px] truncate text-[11px] text-ink-3 tabular-nums sm:inline"
+                          >
+                            {row.answer}
+                          </span>
+                        </TooltipHint>
                       )}
-                      <Badge
-                        variant={meta.variant}
-                        title={badgeTitle}
-                        className="rounded px-1.5"
-                      >
-                        {meta.label}
-                      </Badge>
+                      <TooltipHint content={badgeTitle} passive>
+                        <Badge
+                          variant={meta.variant}
+                          className="rounded px-1.5"
+                        >
+                          {meta.label}
+                        </Badge>
+                      </TooltipHint>
                     </div>
                   </div>
                 );

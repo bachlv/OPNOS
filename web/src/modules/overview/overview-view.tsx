@@ -1,6 +1,7 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { paneScrollbar } from "@/lib/scroll-styles";
 import { useMemo, useState } from "react";
-import { Check, Copy, Globe, Lock, Shield, ShieldAlert } from "lucide-react";
+import { Check, Copy, Globe, Lock, Shield, ShieldAlert } from "@/components/ui/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -394,19 +395,21 @@ export function OverviewView({
       <aside data-scroll-pane className={`${paneScrollbar} flex h-full min-h-0 overflow-y-auto overscroll-y-contain flex-col justify-start gap-4 border-b border-hairline bg-canvas px-5 py-4 lg:border-r lg:border-b-0`}>
         {/* Top 3D N150 Hardware Chassis + Uptime */}
         <section className="flex flex-col gap-2.5">
-          <button
-            type="button"
-            onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
-            className="group flex cursor-pointer flex-col items-center gap-1 pt-0.5 text-center"
-            title="Inspect OPNsense interfaces & hardware"
-          >
-            <div className="flex h-[122px] w-full items-center justify-center">
-              <N150Chassis size={212} leads ports={chassisPorts} />
-            </div>
-            <span className="text-[11px] text-ink-3 tabular-nums">
-              Up {formatUptimeCompact(system?.uptime_secs ?? 0)}
-            </span>
-          </button>
+          <TooltipHint content="Inspect OPNsense interfaces & hardware">
+            <button
+              type="button"
+              onClick={() => onOpenInterface(wanIface?.iface ?? "pppoe0")}
+              aria-label="Inspect OPNsense interfaces and hardware"
+              className="group flex cursor-pointer flex-col items-center gap-1 pt-0.5 text-center"
+            >
+              <div className="flex h-[122px] w-full items-center justify-center">
+                <N150Chassis size={212} leads ports={chassisPorts} />
+              </div>
+              <span className="text-[11px] text-ink-3 tabular-nums">
+                Up {formatUptimeCompact(system?.uptime_secs ?? 0)}
+              </span>
+            </button>
+          </TooltipHint>
 
           {/* Compact 3-Slot Summary Pill Bar */}
           <div className="grid grid-cols-3 gap-1 rounded-md bg-subtle px-2 py-1.5 text-center text-[11px] text-ink-2 tabular-nums">
@@ -632,22 +635,22 @@ export function OverviewView({
                     ? "text-warn"
                     : "text-ok";
                 return (
-                  <button
-                    key={`${gw.source}-${gw.name}`}
-                    type="button"
-                    onClick={onOpenGateways}
-                    title={`${gw.name}${gw.target ? ` (${gw.target})` : ""}: ${isDown ? "Down" : `${gw.rtt_ms.toFixed(1)} ms · ${gw.loss_pct.toFixed(1)}% loss`}`}
-                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-[6px] py-0.5 transition-colors hover:bg-hover"
-                  >
-                    <div className="flex h-[18px] items-center justify-center">
-                      <GatewayVendorIcon name={gw.name} source={gw.source} size={16} />
-                    </div>
-                    <span
-                      className={`text-[11px] leading-none font-medium whitespace-nowrap tabular-nums ${toneCls}`}
+                  <TooltipHint key={`${gw.source}-${gw.name}`} content={`${gw.name}${gw.target ? ` (${gw.target})` : ""}: ${isDown ? "Down" : `${gw.rtt_ms.toFixed(1)} ms · ${gw.loss_pct.toFixed(1)}% loss`}`}>
+                    <button
+                      type="button"
+                      onClick={onOpenGateways}
+                      className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-[6px] py-0.5 transition-colors hover:bg-hover"
                     >
-                      {msText}
-                    </span>
-                  </button>
+                      <div className="flex h-[18px] items-center justify-center">
+                        <GatewayVendorIcon name={gw.name} source={gw.source} size={16} />
+                      </div>
+                      <span
+                        className={`text-[11px] leading-none font-medium whitespace-nowrap tabular-nums ${toneCls}`}
+                      >
+                        {msText}
+                      </span>
+                    </button>
+                  </TooltipHint>
                 );
               })}
             </div>
@@ -675,20 +678,20 @@ export function OverviewView({
               const tone =
                 gw.status === "up" ? "ok" : gw.status === "degraded" ? "warn" : "bad";
               return (
-                <button
-                  key={`${gw.source}-${gw.name}`}
-                  type="button"
-                  onClick={onOpenGateways}
-                  className="-mx-1.5 flex h-7 min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-[6px] px-1.5 text-left text-[12px] font-medium text-ink transition hover:bg-hover"
-                  title={`${gw.name} · ${gw.status === "down" ? "Down" : formatRtt(gw.rtt_ms)}`}
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <StatusDot tone={tone} size="xs" />
-                    <span className="truncate text-[12px]">
-                      {gw.name.replace(/^WAN_/i, "WAN ").replace(/_/g, " ")}
+                <TooltipHint key={`${gw.source}-${gw.name}`} content={`${gw.name} · ${gw.status === "down" ? "Down" : formatRtt(gw.rtt_ms)}`}>
+                  <button
+                    type="button"
+                    onClick={onOpenGateways}
+                    className="-mx-1.5 flex h-7 min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-[6px] px-1.5 text-left text-[12px] font-medium text-ink transition hover:bg-hover"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <StatusDot tone={tone} size="xs" />
+                      <span className="truncate text-[12px]">
+                        {gw.name.replace(/^WAN_/i, "WAN ").replace(/_/g, " ")}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+                </TooltipHint>
               );
             })}
           </div>
@@ -708,57 +711,61 @@ export function OverviewView({
                   Agent Transport
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="cursor-pointer text-[12px] font-medium text-blue hover:underline"
-                title={`Manage Paired Devices (${transport.protocol})`}
-              >
-                Manage
-              </button>
+              <TooltipHint content={`Manage Paired Devices (${transport.protocol})`}>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="cursor-pointer text-[12px] font-medium text-blue hover:underline"
+                >
+                  Manage
+                </button>
+              </TooltipHint>
             </div>
 
             <div className="flex flex-col text-[11px]">
               <div className="flex items-center justify-between gap-2 py-[2px]">
                 <span className="text-ink-3">Protocol</span>
-                <span
-                  className="font-medium tabular-nums"
-                  style={{
-                    color:
-                      agentConnected && transport.encrypted
-                        ? "var(--o5-ok)"
-                        : "var(--o5-ink-3)",
-                  }}
-                  title={transport.protocol}
-                >
-                  {agentConnected && transport.encrypted ? "Noise_IK" : "Waiting"}
-                </span>
+                <TooltipHint content={transport.protocol} passive>
+                  <span
+                    className="font-medium tabular-nums"
+                    style={{
+                      color:
+                        agentConnected && transport.encrypted
+                          ? "var(--o5-ok)"
+                          : "var(--o5-ink-3)",
+                    }}
+                  >
+                    {agentConnected && transport.encrypted ? "Noise_IK" : "Waiting"}
+                  </span>
+                </TooltipHint>
               </div>
               <div className="flex items-center justify-between gap-2 py-[2px]">
                 <span className="text-ink-3">Server key</span>
-                <button
-                  type="button"
-                  onClick={handleCopyServerPubkey}
-                  title={`Copy server pubkey (${transport.server_pubkey})`}
-                  className="inline-flex cursor-pointer items-center gap-1 text-ink-2 tabular-nums transition-colors hover:text-blue"
-                >
-                  <span>{copiedServerKey ? "Copied pubkey" : transport.server_fingerprint}</span>
-                  {copiedServerKey ? (
-                    <Check size={11} className="text-ok" />
-                  ) : (
-                    <Copy size={10.5} className="opacity-65" />
-                  )}
-                </button>
+                <TooltipHint content={`Copy server pubkey (${transport.server_pubkey})`}>
+                  <button
+                    type="button"
+                    onClick={handleCopyServerPubkey}
+                    className="inline-flex cursor-pointer items-center gap-1 text-ink-2 tabular-nums transition-colors hover:text-blue"
+                  >
+                    <span>{copiedServerKey ? "Copied pubkey" : transport.server_fingerprint}</span>
+                    {copiedServerKey ? (
+                      <Check size={11} className="text-ok" />
+                    ) : (
+                      <Copy size={10.5} className="opacity-65" />
+                    )}
+                  </button>
+                </TooltipHint>
               </div>
               {transport.active_agent_fingerprint && (
                 <div className="flex items-center justify-between gap-2 py-[2px]">
                   <span className="text-ink-3">Agent key</span>
-                  <span
-                    className="text-ink-2 tabular-nums"
-                    title={transport.active_agent_pubkey}
-                  >
-                    {transport.active_agent_fingerprint}
-                  </span>
+                  <TooltipHint content={transport.active_agent_pubkey} passive>
+                    <span
+                      className="text-ink-2 tabular-nums"
+                    >
+                      {transport.active_agent_fingerprint}
+                    </span>
+                  </TooltipHint>
                 </div>
               )}
               {(transport.pending_agents?.length ?? 0) > 0 && (

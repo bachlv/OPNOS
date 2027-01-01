@@ -13,7 +13,7 @@ import {
   Trash2,
   Wifi,
   XCircle,
-} from "lucide-react";
+} from "@/components/ui/icons";
 import {
   AlertDialog,
   AlertDialogAction,

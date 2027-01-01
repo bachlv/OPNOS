@@ -8,7 +8,7 @@ import {
   type PointerEvent,
   type WheelEvent,
 } from "react";
-import { Radio, Search, SlidersHorizontal, X } from "lucide-react";
+import { Radio, Search, SlidersHorizontal, X } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";

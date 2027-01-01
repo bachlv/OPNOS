@@ -13,13 +13,14 @@ import {
   Settings,
   Share2,
   ShieldCheck,
-  type LucideIcon,
-} from "lucide-react";
+  type InterfaceIcon,
+} from "@/components/ui/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
+  TooltipHint,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -41,7 +42,7 @@ export type NavSection =
 interface NavItem {
   id: NavSection;
   label: string;
-  icon: LucideIcon;
+  icon: InterfaceIcon;
 }
 
 const PRIMARY_NAV_ITEMS: NavItem[] = [
@@ -143,15 +144,16 @@ export function AppShell({
       {/* ==================== TOP BAR (44px, Crisp HomeLab OS Chrome) ==================== */}
       <header className="sticky top-0 z-40 flex h-[44px] shrink-0 items-center justify-between border-b border-hairline bg-surface">
         <div className="flex min-w-0 items-center">
-          <button
-            type="button"
-            onClick={() => onSelectSection("overview")}
-            className="flex h-[44px] w-[50px] shrink-0 cursor-pointer items-center justify-center transition-[background-color,transform] duration-150 hover:bg-hover active:scale-92"
-            title="OPNOS — Overview"
-            aria-label="OPNOS Overview"
-          >
-            <BrandMark size={22} />
-          </button>
+          <TooltipHint content="OPNOS — Overview">
+            <button
+              type="button"
+              onClick={() => onSelectSection("overview")}
+              className="flex h-[44px] w-[50px] shrink-0 cursor-pointer items-center justify-center transition-[background-color,transform] duration-150 hover:bg-hover active:scale-92"
+              aria-label="OPNOS Overview"
+            >
+              <BrandMark size={22} />
+            </button>
+          </TooltipHint>
 
           <nav className="flex items-center gap-5 pl-3 md:pl-4" aria-label="Active section">
             <span
@@ -182,24 +184,25 @@ export function AppShell({
           )}
 
           {(cpuStr || memStr) && (
-            <button
-              type="button"
-              onClick={() => onSelectSection("overview")}
-              className="mr-2 hidden cursor-pointer items-center gap-1.5 text-[12px] whitespace-nowrap text-ink-3 tabular-nums transition-colors hover:text-ink sm:inline-flex"
-              title={
+            <TooltipHint content={
                 isLive && transport?.encrypted
                   ? `Encrypted via ${transport.protocol}${transport.active_agent_fingerprint ? ` · Agent ${transport.active_agent_fingerprint}` : ""}`
                   : "Live CPU and memory"
-              }
-            >
-              {isLive && !paused && <StatusDot tone="ok" size="xs" />}
-              {isLive && transport?.encrypted && (
-                <Lock size={11} strokeWidth={2.2} className="text-ok" />
-              )}
-              {cpuStr && <span>CPU {cpuStr}</span>}
-              {cpuStr && memStr && <span className="opacity-50">·</span>}
-              {memStr && <span>{memStr}</span>}
-            </button>
+              }>
+              <button
+                type="button"
+                onClick={() => onSelectSection("overview")}
+                className="mr-2 hidden cursor-pointer items-center gap-1.5 text-[12px] whitespace-nowrap text-ink-3 tabular-nums transition-colors hover:text-ink sm:inline-flex"
+              >
+                {isLive && !paused && <StatusDot tone="ok" size="xs" />}
+                {isLive && transport?.encrypted && (
+                  <Lock size={11} strokeWidth={2.2} className="text-ok" />
+                )}
+                {cpuStr && <span>CPU {cpuStr}</span>}
+                {cpuStr && memStr && <span className="opacity-50">·</span>}
+                {memStr && <span>{memStr}</span>}
+              </button>
+            </TooltipHint>
           )}
 
           <Tooltip>
@@ -440,27 +443,27 @@ export function AppShell({
             const active = activeSection === item.id;
             const showPendingDot = item.id === "settings" && pendingAgents.length > 0;
             return (
-              <Button
-                variant="ghost"
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectSection(item.id)}
-                aria-label={item.label}
-                title={item.label}
-                className={cn(
-                  "relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-medium transition-colors duration-150",
-                  active ? "bg-selected text-blue" : "text-ink-2",
-                )}
-              >
-                <Icon className="size-[19px]" strokeWidth={active ? 2.1 : 1.75} />
-                {showPendingDot && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-[9px] right-[calc(50%-14px)] size-[7px] rounded-full border-[1.5px] border-surface bg-blue"
-                  />
-                )}
-              </Button>
+              <TooltipHint key={item.id} content={item.label}>
+                <Button
+                  variant="ghost"
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => onSelectSection(item.id)}
+                  aria-label={item.label}
+                  className={cn(
+                    "relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-medium transition-colors duration-150",
+                    active ? "bg-selected text-blue" : "text-ink-2",
+                  )}
+                >
+                  <Icon className="size-[19px]" strokeWidth={active ? 2.1 : 1.75} />
+                  {showPendingDot && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-[9px] right-[calc(50%-14px)] size-[7px] rounded-full border-[1.5px] border-surface bg-blue"
+                    />
+                  )}
+                </Button>
+              </TooltipHint>
             );
           })}
         </div>

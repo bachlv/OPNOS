@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, LocateFixed, Minus, Plus } from "lucide-react";
+import { ArrowDown, ArrowRight, LocateFixed, Minus, Plus } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,

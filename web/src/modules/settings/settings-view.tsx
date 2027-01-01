@@ -1,3 +1,4 @@
+import { TooltipHint } from "@/components/ui/tooltip";
 import { paneScrollbar } from "@/lib/scroll-styles";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -12,8 +13,8 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  type LucideIcon,
-} from "lucide-react";
+  type InterfaceIcon,
+} from "@/components/ui/icons";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,7 +62,7 @@ interface SettingsTabDef {
   id: SettingsTab;
   label: string;
   shortLabel: string;
-  icon: LucideIcon;
+  icon: InterfaceIcon;
   keywords: string;
 }
 
@@ -481,12 +482,13 @@ export function SettingsView({
                           </span>
                         </span>
                         <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:w-auto sm:justify-end">
-                          <span
-                            className="text-[11px] break-all text-ink tabular-nums sm:truncate sm:text-[12px]"
-                            title={transport.server_pubkey}
-                          >
-                            {transport.server_pubkey}
-                          </span>
+                          <TooltipHint content={transport.server_pubkey} passive>
+                            <span
+                              className="text-[11px] break-all text-ink tabular-nums sm:truncate sm:text-[12px]"
+                            >
+                              {transport.server_pubkey}
+                            </span>
+                          </TooltipHint>
                           <Button
                             type="button"
                             variant="ghost"
@@ -607,29 +609,34 @@ export function SettingsView({
 
                                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-3 tabular-nums">
                                   <span>FP {agent.fingerprint}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopy(copyKeyId, agent.pubkey)}
-                                    title={`Copy public key (${agent.pubkey})`}
-                                    className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-blue"
-                                  >
+                                  <TooltipHint content={`Copy public key (${agent.pubkey})`}>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopy(copyKeyId, agent.pubkey)}
+                                      className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-blue"
+                                    >
+                                      <span>
+                                        {copiedId === copyKeyId
+                                          ? "Copied key"
+                                          : middleEllipsis(agent.pubkey, 22)}
+                                      </span>
+                                      {copiedId === copyKeyId ? (
+                                        <Check size={11} className="text-ok" />
+                                      ) : (
+                                        <Copy size={11} className="opacity-70" />
+                                      )}
+                                    </button>
+                                  </TooltipHint>
+                                  <TooltipHint content={formatTimestampExact(agent.first_seen_ms)} passive>
                                     <span>
-                                      {copiedId === copyKeyId
-                                        ? "Copied key"
-                                        : middleEllipsis(agent.pubkey, 22)}
+                                      First seen {formatRelativeTime(agent.first_seen_ms)}
                                     </span>
-                                    {copiedId === copyKeyId ? (
-                                      <Check size={11} className="text-ok" />
-                                    ) : (
-                                      <Copy size={11} className="opacity-70" />
-                                    )}
-                                  </button>
-                                  <span title={formatTimestampExact(agent.first_seen_ms)}>
-                                    First seen {formatRelativeTime(agent.first_seen_ms)}
-                                  </span>
-                                  <span title={formatTimestampExact(agent.last_seen_ms)}>
-                                    Last seen {formatRelativeTime(agent.last_seen_ms)}
-                                  </span>
+                                  </TooltipHint>
+                                  <TooltipHint content={formatTimestampExact(agent.last_seen_ms)} passive>
+                                    <span>
+                                      Last seen {formatRelativeTime(agent.last_seen_ms)}
+                                    </span>
+                                  </TooltipHint>
                                 </div>
                               </div>
 
@@ -726,83 +733,90 @@ export function SettingsView({
                                 </div>
 
                                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-3 tabular-nums">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleCopy(copyFpId, agent.fingerprint)
-                                    }
-                                    title="Copy agent fingerprint"
-                                    className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-blue"
-                                  >
-                                    <span>
-                                      {copiedId === copyFpId
-                                        ? "Copied FP"
-                                        : `FP ${agent.fingerprint}`}
-                                    </span>
-                                  </button>
+                                  <TooltipHint content="Copy agent fingerprint">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleCopy(copyFpId, agent.fingerprint)
+                                      }
+                                      className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-blue"
+                                    >
+                                      <span>
+                                        {copiedId === copyFpId
+                                          ? "Copied FP"
+                                          : `FP ${agent.fingerprint}`}
+                                      </span>
+                                    </button>
+                                  </TooltipHint>
 
-                                  <span title={agent.pubkey}>
-                                    {middleEllipsis(agent.pubkey, 22)}
-                                  </span>
+                                  <TooltipHint content={agent.pubkey} passive>
+                                    <span>
+                                      {middleEllipsis(agent.pubkey, 22)}
+                                    </span>
+                                  </TooltipHint>
 
                                   {agent.adopted_at_ms > 0 && (
-                                    <span
-                                      title={formatTimestampExact(agent.adopted_at_ms)}
-                                    >
-                                      Adopted {formatTimestampExact(agent.adopted_at_ms)}
-                                    </span>
+                                    <TooltipHint content={formatTimestampExact(agent.adopted_at_ms)} passive>
+                                      <span
+                                      >
+                                        Adopted {formatTimestampExact(agent.adopted_at_ms)}
+                                      </span>
+                                    </TooltipHint>
                                   )}
 
-                                  <span
-                                    title={
+                                  <TooltipHint content={
                                       agent.last_seen_ms
                                         ? formatTimestampExact(agent.last_seen_ms)
                                         : undefined
-                                    }
-                                  >
-                                    Last seen{" "}
-                                    {agent.connected
-                                      ? "Active now"
-                                      : agent.last_seen_ms
-                                        ? formatRelativeTime(agent.last_seen_ms)
-                                        : "—"}
-                                  </span>
+                                    } passive>
+                                    <span
+                                    >
+                                      Last seen{" "}
+                                      {agent.connected
+                                        ? "Active now"
+                                        : agent.last_seen_ms
+                                          ? formatRelativeTime(agent.last_seen_ms)
+                                          : "—"}
+                                    </span>
+                                  </TooltipHint>
                                 </div>
                               </div>
 
                               <div className="flex shrink-0 items-center justify-end gap-2">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => void handleCopy(copyKeyId, agent.pubkey)}
-                                  title={`Copy public key (${agent.pubkey})`}
-                                  className="text-ink-2 hover:bg-hover hover:text-ink"
-                                >
-                                  {copiedId === copyKeyId ? (
-                                    <Check className="size-3.5 text-ok" />
-                                  ) : (
-                                    <Copy className="size-3.5" />
-                                  )}
-                                  <span>
-                                    {copiedId === copyKeyId ? "Copied" : "Copy key"}
-                                  </span>
-                                </Button>
+                                <TooltipHint content={`Copy public key (${agent.pubkey})`}>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => void handleCopy(copyKeyId, agent.pubkey)}
+                                    className="text-ink-2 hover:bg-hover hover:text-ink"
+                                  >
+                                    {copiedId === copyKeyId ? (
+                                      <Check className="size-3.5 text-ok" />
+                                    ) : (
+                                      <Copy className="size-3.5" />
+                                    )}
+                                    <span>
+                                      {copiedId === copyKeyId ? "Copied" : "Copy key"}
+                                    </span>
+                                  </Button>
+                                </TooltipHint>
 
-                                <Button
-                                  type="button"
-                                  variant="destructive-outline"
-                                  disabled={isEnvManaged || busyKey !== null}
-                                  title={
+                                <TooltipHint content={
                                     isEnvManaged
                                       ? "Remove this key from ALLOWED_AGENT_PUBKEYS on the server to revoke"
                                       : `Revoke ${label}`
-                                  }
-                                  onClick={() => setRevokeTarget(agent)}
-                                  className="h-[var(--o5-ctrl-h)] shrink-0"
-                                >
-                                  Revoke
-                                </Button>
+                                  }>
+                                  <Button
+                                    type="button"
+                                    variant="destructive-outline"
+                                    disabled={isEnvManaged || busyKey !== null}
+                                    onClick={() => setRevokeTarget(agent)}
+                                    className="h-[var(--o5-ctrl-h)] shrink-0"
+                                  >
+                                    Revoke
+                                  </Button>
+                                </TooltipHint>
                               </div>
                             </div>
                           </div>
