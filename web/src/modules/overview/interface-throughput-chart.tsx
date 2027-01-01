@@ -8,7 +8,8 @@ import { throughputWindow, type ThroughputPoint } from "@/components/ui/charts";
 export interface InterfaceSeries {
   id: string;
   label: string;
-  dash?: string;
+  /** Per-interface color for multi-interface comparison; falls back to direction colors when unset. */
+  color?: string;
   points: ThroughputPoint[];
 }
 
@@ -17,11 +18,10 @@ const DIRECTIONS = [
   { key: "rx", sign: 1, color: "var(--rate-down)" },
 ] as const;
 
-export function InterfaceTraceSwatch({ dash }: { dash?: string }) {
+export function InterfaceTraceSwatch() {
   return (
     <svg aria-hidden="true" width="24" height="8" className="shrink-0 text-ink-2">
-      <line x1="1" x2="23" y1="4" y2="4" stroke="currentColor" strokeWidth="1.65"
-        strokeLinecap="round" strokeDasharray={dash} />
+      <line x1="1" x2="23" y1="4" y2="4" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
     </svg>
   );
 }
@@ -168,7 +168,11 @@ function ThroughputTooltip({ samples, time, x, y, id }: {
         {samples.map(({ item, point }, index) => (
           <div key={`${item.id}-${index}`} className="contents">
             <span className="flex min-w-0 items-center gap-1.5 font-medium">
-              <InterfaceTraceSwatch dash={item.dash} />
+              {item.color ? (
+                <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: item.color }} aria-hidden="true" />
+              ) : (
+                <span className="inline-flex"><InterfaceTraceSwatch /></span>
+              )}
               <span className="truncate">{item.label}</span>
             </span>
             <span className="text-right whitespace-nowrap text-rate-up">{formatBps(point.tx)}</span>
@@ -213,12 +217,11 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
       return { ...item, points };
     });
     const max = rateCeiling(peak);
-    const traces = visible.flatMap(({ id, dash, points }, index) =>
+    const traces = visible.flatMap(({ id, color, points }, index) =>
       points.length ? DIRECTIONS.map((direction) => ({
         ...traceDirection(points, direction, start, end, max, maxGapMs),
         id,
-        dash,
-        color: direction.color,
+        color: color ?? direction.color,
         direction: direction.key,
         gradientId: `${chartId}-${index}-${direction.key}`,
       })) : [],
@@ -314,8 +317,8 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
           ))}
           <line x1={plotX(0)} x2={plotX(1)} y1={HALF_HEIGHT} y2={HALF_HEIGHT}
             stroke="var(--o5-border-strong)" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
-          {plot.traces.map(({ gradientId, id, direction, color, dash, line, peak }) => (
-            <path key={gradientId} data-interface={id} data-direction={direction} stroke={color} strokeDasharray={dash} d={line}
+          {plot.traces.map(({ gradientId, id, direction, color, line, peak }) => (
+            <path key={gradientId} data-interface={id} data-direction={direction} stroke={color} d={line}
               opacity={peak === 0 ? 0 : 1} strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
           ))}
           {cursorX !== null && (
@@ -347,7 +350,7 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
             Download
           </span>
         </div>
-        {cursorX !== null && hoverPoints?.flatMap(({ point }, index) => DIRECTIONS.map(({ key, sign, color }) => (
+        {cursorX !== null && hoverPoints?.flatMap(({ item, point }, index) => DIRECTIONS.map(({ key, sign, color }) => (
           <span
             key={`${index}-${key}`}
             aria-hidden="true"
@@ -355,7 +358,7 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
             style={{
               left: `${cursorX / PLOT_WIDTH * 100}%`,
               top: `${plotY(-sign * point[key] / plot.max) / PLOT_HEIGHT * 100}%`,
-              color,
+              color: item.color ?? color,
             }}
           />
         )))}
