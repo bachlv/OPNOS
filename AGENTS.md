@@ -23,7 +23,7 @@ Always use standardized documentation/example values:
 - **Private LAN IPv4 (RFC 1918)**: `192.168.x.x`, `10.x.x.x`, or `172.16.x.x` with generic device names (`macbook-pro`, `nas-01`, `pve-node1`, `smart-plug`).
 - **Global IPv6 (RFC 3849)**: `2001:db8::/32` (and link-local `fe80::/10` derived from documentation MACs).
 - **MAC Addresses (RFC 7042 / locally administered)**: `00:00:5e:00:53:xx` or `02:00:00:00:00:xx`.
-- **Domains & Tokens**: `example.com` / `opnsense-os.example.com` and explicit placeholders such as `replace-with-strong-random-token`, `dev-token`, or `test-token`.
+- **Domains & Tokens**: `example.com` / `opnos.example.com` and explicit placeholders such as `replace-with-strong-random-token`, `dev-token`, or `test-token`.
 
 ## Automated Public-Safety Checks
 

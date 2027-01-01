@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ptr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use opnsense_shared::{HelloPayload, InterfaceRate, SystemSnapshot};
+use opnos_shared::{HelloPayload, InterfaceRate, SystemSnapshot};
 
 use crate::math::{
     compute_cpu_delta, compute_interface_rate, format_ipv6_prefix, CpuTicks, RawIfCounters,

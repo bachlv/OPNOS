@@ -82,7 +82,7 @@ export function AdministratorSignIn({
       <div className="flex w-full max-w-sm flex-col gap-4">
         <div className="flex items-center gap-2 self-center text-sm font-medium">
           <BrandMark size={24} />
-          <span>OPNsense OS</span>
+          <span>OPNOS</span>
         </div>
         {status === "setup_required" ? (
           <AdministratorSetup onContinue={async () => {

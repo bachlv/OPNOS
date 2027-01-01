@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use opnsense_shared::{GatewayHealth, GatewaySource, GatewayStatus};
+use opnos_shared::{GatewayHealth, GatewaySource, GatewayStatus};
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::time::timeout;

@@ -1,4 +1,4 @@
-use opnsense_shared::{DevicesPayload, PresenceEvent, PresenceResponse};
+use opnos_shared::{DevicesPayload, PresenceEvent, PresenceResponse};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 

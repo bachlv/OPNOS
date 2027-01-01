@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use opnsense_shared::{DeviceInfo, DeviceStatus, DevicesPayload, PresenceEvent};
+use opnos_shared::{DeviceInfo, DeviceStatus, DevicesPayload, PresenceEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::db::RETENTION_MS;

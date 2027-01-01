@@ -6,13 +6,13 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use opnsense_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
-use opnsense_agent::run_agent;
-use opnsense_server::{build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig};
-use opnsense_shared::noise::{
+use opnos_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
+use opnos_agent::run_agent;
+use opnos_server::{build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig};
+use opnos_shared::noise::{
     HandshakeMeta, NoiseInitiatorHandshake, StaticKeypair, NOISE_PATTERN,
 };
-use opnsense_shared::{
+use opnos_shared::{
     ActiveConnection, AdoptAgentRequest, AgentEnvelope, AllFlowsResponse, ClientDnsResponse,
     ClientFlowsResponse, ClientHistoryResponse, DevicesResponse, HealthResponse, HelloPayload,
     HistoryResponse, LiveFrame, RevokeAgentRequest, StatusResponse, TransportStatus,
@@ -714,7 +714,7 @@ async fn spa_fallback_serves_index_html_and_assets() {
     std::fs::create_dir_all(&assets_dir).unwrap();
 
     let index_body = "<!doctype html><html><script src=\"/assets/app.js\"></script></html>";
-    let asset_body = "console.log('opnsense-os');";
+    let asset_body = "console.log('opnos');";
     std::fs::write(web_dir.join("index.html"), index_body).unwrap();
     std::fs::write(assets_dir.join("app.js"), asset_body).unwrap();
 
@@ -778,8 +778,8 @@ async fn spa_fallback_serves_index_html_and_assets() {
 
 #[tokio::test]
 async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
-    use opnsense_server::state::now_unix_ms;
-    use opnsense_shared::{
+    use opnos_server::state::now_unix_ms;
+    use opnos_shared::{
         GatewayHistoryPoint, HistoryPoint, InterfaceHistoryPoint, InterfaceRate, SystemSnapshot,
         TickPayload,
     };
@@ -923,7 +923,7 @@ async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
 async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     use axum::routing::post;
     use axum::{Json, Router};
-    use opnsense_shared::{
+    use opnos_shared::{
         AccessPointView, AccessPointsResponse, CreateApRequest, TestApHttpRequest, TestApResult,
         TopologyResponse, UpdateApRequest,
     };
@@ -1163,7 +1163,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     assert!(!topo_empty.clients.is_empty());
     assert!(topo_empty.clients.iter().all(|c| c.band == "wired" && c.ap_id.is_none()));
 
-    // 2. Test POST /api/aps/test proxied over Noise_IK to opnsense-agent
+    // 2. Test POST /api/aps/test proxied over Noise_IK to opnos-agent
     let test_req = TestApHttpRequest {
         ap_id: None,
         url: format!("http://{root_ap_addr}"),

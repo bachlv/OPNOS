@@ -1,15 +1,17 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use opnsense_server::db::Database;
-use opnsense_server::{
+use opnos_server::db::Database;
+use opnos_server::{
     build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig,
 };
-use opnsense_shared::noise::StaticKeypair;
+use opnos_shared::noise::StaticKeypair;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+
+const USAGE: &str = "Usage: opnos-server [admin bootstrap-token | admin setup USERNAME_OR_EMAIL]";
 
 #[tokio::main]
 async fn main() {
@@ -24,6 +26,14 @@ async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [] => {}
+        [arg] if arg == "--help" || arg == "-h" => {
+            println!("{USAGE}");
+            return;
+        }
+        [arg] if arg == "--version" || arg == "-V" => {
+            println!("opnos-server {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
         [admin, setup, login] if admin == "admin" && setup == "setup" => {
             if let Err(error) = configure_administrator(&config, login) {
                 eprintln!("{error}");
@@ -43,9 +53,7 @@ async fn main() {
             return;
         }
         _ => {
-            eprintln!(
-                "Usage: opnsense-server [admin bootstrap-token | admin setup USERNAME_OR_EMAIL]"
-            );
+            eprintln!("{USAGE}");
             std::process::exit(2);
         }
     }
@@ -55,7 +63,7 @@ async fn main() {
         );
     }
 
-    let state = create_state(&config).expect("failed to initialize opnsense-server state");
+    let state = create_state(&config).expect("failed to initialize opnos-server state");
     let app = build_router(state.clone(), &config).expect("failed to configure console origin");
 
     let (flush_stop_tx, mut flush_stop_rx) = watch::channel(false);
@@ -87,7 +95,7 @@ async fn main() {
         db = %config.db_path,
         web_dir = %config.web_dir,
         db_flush_interval_secs = config.db_flush_interval_secs,
-        "opnsense-server listening"
+        "opnos-server listening"
     );
 
     axum::serve(
@@ -161,5 +169,5 @@ async fn shutdown_signal() {
         _ = ctrl_c => {}
         _ = terminate => {}
     }
-    info!("opnsense-server shutting down");
+    info!("opnos-server shutting down");
 }

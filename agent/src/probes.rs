@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use opnsense_shared::{GatewayHealth, GatewaySource, GatewayStatus};
+use opnos_shared::{GatewayHealth, GatewaySource, GatewayStatus};
 use tokio::net::TcpStream;
 use tokio::sync::{watch, RwLock};
 use tokio::time::{interval, timeout};

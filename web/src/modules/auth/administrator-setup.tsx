@@ -171,7 +171,7 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
           <CardDescription>Get a one-time token from a terminal on the OPNOS server.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <code className="break-words">opnsense-server admin bootstrap-token</code>
+          <code className="break-words">opnos-server admin bootstrap-token</code>
           <fieldset className="flex flex-col gap-4" disabled={pending}>
             <Field.Root className="flex flex-col gap-2">
               <Label htmlFor="bootstrap-token">Bootstrap token</Label>

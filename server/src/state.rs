@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
-use opnsense_shared::noise::{
+use opnos_shared::crypto::{decrypt_secret, encrypt_secret};
+use opnos_shared::noise::{
     decode_key_b64, encode_key_b64, pubkey_fingerprint, HandshakeMeta, StaticKeypair,
     NOISE_PATTERN,
 };
-use opnsense_shared::ubus::{
+use opnos_shared::ubus::{
     extract_url_host, normalize_ubus_url, resolve_ap_uplinks, UbusClient,
 };
-use opnsense_shared::{
+use opnos_shared::{
     AccessPointView, ActiveConnection, AdoptedAgentInfo, ApStationInfo, ApTelemetryPayload,
     ApTelemetrySnapshot, ClientHistoryPoint, ClientHistoryResponse, ClientTrafficLiveEntry,
     ClientTrafficLivePayload, ClientTrafficPayload, CreateApRequest, DeviceInfo, DeviceStatus,
@@ -1646,7 +1646,7 @@ impl AppState {
             }
         };
 
-        // Proxy over encrypted Noise_IK channel to opnsense-agent when connected
+        // Proxy over encrypted Noise_IK channel to opnos-agent when connected
         let maybe_rpc = {
             let mut st = self.inner.write().await;
             if let Some(cmd_tx) = st.active_agent_cmd_tx.clone() {
@@ -1687,7 +1687,7 @@ impl AppState {
             }
         }
 
-        // Direct fallback from opnsense-server
+        // Direct fallback from opnos-server
         Ok(self.ubus_client.test_ap(&url_clean, &username, &password).await)
     }
 
@@ -2455,7 +2455,7 @@ fn generate_ap_id(name: &str) -> String {
     } else {
         slug.chars().take(20).collect()
     };
-    let suffix = opnsense_shared::crypto::random_hex_suffix();
+    let suffix = opnos_shared::crypto::random_hex_suffix();
     format!("{prefix}-{suffix}")
 }
 
@@ -2563,7 +2563,7 @@ pub fn classify_topology_device_type(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnsense_shared::SystemSnapshot;
+    use opnos_shared::SystemSnapshot;
 
     fn make_tick(ts_unix_ms: i64, cpu: f64) -> TickPayload {
         TickPayload {
@@ -2739,7 +2739,7 @@ mod tests {
         for sec in (0..35_i64).rev() {
             let tick_ts = now - sec * 1_000;
             let mut tick = make_tick(tick_ts, 32.0);
-            tick.interfaces.push(opnsense_shared::InterfaceRate {
+            tick.interfaces.push(opnos_shared::InterfaceRate {
                 iface: "pppoe0".into(),
                 label: "WAN".into(),
                 rx_bps: 85_000_000,
@@ -2826,7 +2826,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_history_merges_sqlite_and_ram_across_restart_for_all_ranges() {
-        use opnsense_shared::ClientTrafficSample;
+        use opnos_shared::ClientTrafficSample;
 
         let db = Database::open(":memory:").unwrap();
         let now = now_unix_ms();
@@ -3035,7 +3035,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_traffic_sparkline_24h_totals_flush_hydration_and_history() {
-        use opnsense_shared::ClientTrafficSample;
+        use opnos_shared::ClientTrafficSample;
 
         let db = Database::open(":memory:").unwrap();
         let now = now_unix_ms();

@@ -1,5 +1,5 @@
 /**
- * Ubiquiti/HomeLab-inspired Pixel-Dissolve Brand Mark (adapted from HomeLabBrandH, MIT).
+ * OPNOS pixel-dissolve brand mark (adapted from HomeLabBrandH, MIT).
  */
 export function BrandMark({ size = 23 }: { size?: number }) {
   return (
@@ -9,7 +9,7 @@ export function BrandMark({ size = 23 }: { size?: number }) {
       viewBox="0 0 24 24"
       fill="none"
       className="text-ink-2"
-      aria-label="OPNsense OS"
+      aria-label="OPNOS"
     >
       <path
         d="M5.2 4.6C5.2 3.94 5.74 3.4 6.4 3.4H13.4V7.1H9.1V16.9H14.3V9.8H18.2V19.4C18.2 20.06 17.66 20.6 17.0 20.6H6.4C5.74 20.6 5.2 20.06 5.2 19.4V4.6Z"

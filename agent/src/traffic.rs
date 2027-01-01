@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use opnsense_shared::{ActiveConnection, ClientTrafficSample, DeviceInfo};
+use opnos_shared::{ActiveConnection, ClientTrafficSample, DeviceInfo};
 use tokio::process::Command;
 
 use crate::dns::DnsResolverCache;
@@ -939,7 +939,7 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnsense_shared::DeviceStatus;
+    use opnos_shared::DeviceStatus;
 
     fn make_dev(mac: &str, ipv4: &str, ipv6: Option<&str>, iface: &str, label: &str) -> DeviceInfo {
         DeviceInfo {

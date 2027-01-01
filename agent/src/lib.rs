@@ -16,12 +16,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
-use opnsense_shared::noise::{
+use opnos_shared::noise::{
     decode_key_b64, pubkey_fingerprint, HandshakeMeta, NoiseInitiatorHandshake, NoiseTransport,
     StaticKeypair, NOISE_PATTERN, WS_CLOSE_PENDING_ADOPTION, WS_REASON_PENDING_ADOPTION,
 };
-use opnsense_shared::ubus::{resolve_ap_uplinks, UbusClient};
-use opnsense_shared::{
+use opnos_shared::ubus::{resolve_ap_uplinks, UbusClient};
+use opnos_shared::{
     AgentEnvelope, ApTelemetryPayload, ClientTrafficPayload, DevicesPayload,
     DnsQueryEvent, GatewayStatus, OpenWrtApConfig, ServerEnvelope, TestApResponsePayload,
     TickPayload,
@@ -101,7 +101,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         tick_ms = config.tick_interval_ms,
         devices_ms = config.devices_interval_ms,
         pf_poll_secs = config.pf_poll_interval_secs,
-        "starting opnsense-agent"
+        "starting opnos-agent"
     );
 
     let probe_results: Arc<RwLock<Vec<GatewayStatus>>> = Arc::new(RwLock::new(Vec::new()));
@@ -122,7 +122,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         Arc::new(RwLock::new(HashMap::new()));
     let (dns_tx, mut dns_rx) = mpsc::channel::<Vec<DnsQueryEvent>>(64);
 
-    // OpenWrt ubus AP polling state (synced dynamically from opnsense-server over Noise_IK)
+    // OpenWrt ubus AP polling state (synced dynamically from opnos-server over Noise_IK)
     let ubus_client = Arc::new(UbusClient::new());
     let ap_configs: Arc<RwLock<Vec<OpenWrtApConfig>>> = Arc::new(RwLock::new(Vec::new()));
     let ap_sync_notify = Arc::new(Notify::new());
@@ -232,7 +232,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
                     agent_fingerprint = %agent_keypair.fingerprint(),
                     agent_pubkey = %agent_keypair.pubkey_b64(),
                     retry_secs = wait.as_secs(),
-                    "agent key is pending adoption on opnsense-server; adopt in UI or POST /api/agents/adopt"
+                    "agent key is pending adoption on opnos-server; adopt in UI or POST /api/agents/adopt"
                 );
                 tokio::select! {
                     _ = shutdown.changed() => {
@@ -269,7 +269,7 @@ pub async fn run_agent(config: AgentConfig, mut shutdown: watch::Receiver<bool>)
         let _ = handle.await;
     }
     let _ = ap_poll_handle.await;
-    info!("opnsense-agent stopped cleanly");
+    info!("opnos-agent stopped cleanly");
 }
 
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -393,7 +393,7 @@ async fn connect_and_stream(
         protocol = NOISE_PATTERN,
         agent_fingerprint = %agent_keypair.fingerprint(),
         server_fingerprint = %server_fingerprint,
-        "connected to opnsense-server over encrypted Noise_IK transport"
+        "connected to opnos-server over encrypted Noise_IK transport"
     );
 
     // 1. Send Hello immediately over encrypted transport
@@ -705,7 +705,7 @@ async fn collect_devices_for_backend(
     backend: &CollectorBackend,
     config: &AgentConfig,
     oui_map: &std::collections::HashMap<String, String>,
-) -> (Vec<opnsense_shared::DeviceInfo>, bool) {
+) -> (Vec<opnos_shared::DeviceInfo>, bool) {
     match backend {
         #[cfg(target_os = "freebsd")]
         CollectorBackend::FreeBsd(_) => {

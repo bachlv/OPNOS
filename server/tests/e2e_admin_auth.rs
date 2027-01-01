@@ -4,12 +4,12 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use opnsense_server::db::{Database, OpenWrtApRow};
-use opnsense_server::{
+use opnos_server::db::{Database, OpenWrtApRow};
+use opnos_server::{
     build_router, create_state, issue_bootstrap_token, setup_administrator, ServerConfig,
 };
-use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
-use opnsense_shared::noise::StaticKeypair;
+use opnos_shared::crypto::{decrypt_secret, encrypt_secret};
+use opnos_shared::noise::StaticKeypair;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};

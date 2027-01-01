@@ -1,0 +1,46 @@
+#!/bin/sh
+#
+# PROVIDE: opnos_agent
+# REQUIRE: NETWORKING LOGIN
+# KEYWORD: shutdown
+#
+# Install to: /usr/local/etc/rc.d/opnos_agent (chmod 0755)
+# Optional config: /usr/local/etc/opnos-agent.env
+
+. /etc/rc.subr
+
+name="opnos_agent"
+rcvar="opnos_agent_enable"
+
+load_rc_config "${name}"
+: ${opnos_agent_enable:="YES"}
+# Reuse deployments that still keep their env file at the previous path.
+if [ -z "${opnos_agent_envfile:-}" ] && [ ! -e /usr/local/etc/opnos-agent.env ] &&
+    [ -r /usr/local/etc/opnsense-os-agent.env ]; then
+    opnos_agent_envfile="/usr/local/etc/opnsense-os-agent.env"
+fi
+: ${opnos_agent_envfile:="/usr/local/etc/opnos-agent.env"}
+: ${opnos_agent_bin:="/usr/local/bin/opnos-agent"}
+: ${opnos_agent_log:="/var/log/opnos-agent.log"}
+
+pidfile="/var/run/${name}.pid"
+procname="/usr/sbin/daemon"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 3 -P ${pidfile} -o ${opnos_agent_log} -t ${name} ${opnos_agent_bin}"
+
+start_precmd="opnos_agent_prestart"
+
+opnos_agent_prestart()
+{
+    export PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:${PATH:-}"
+    if [ ! -x "${opnos_agent_bin}" ]; then
+        err 1 "${opnos_agent_bin} is not executable"
+    fi
+    if [ -r "${opnos_agent_envfile}" ]; then
+        set -a
+        . "${opnos_agent_envfile}"
+        set +a
+    fi
+}
+
+run_rc_command "$1"

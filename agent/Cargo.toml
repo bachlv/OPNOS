@@ -1,14 +1,14 @@
 [package]
-name = "opnsense-agent"
+name = "opnos-agent"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "opnsense-agent"
+name = "opnos-agent"
 path = "src/main.rs"
 
 [dependencies]
-opnsense-shared = { path = "../shared" }
+opnos-shared = { path = "../shared" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "process", "io-util", "sync", "fs"] }
 tokio-tungstenite = "0.24"
 futures-util = "0.3"

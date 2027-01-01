@@ -1,11 +1,12 @@
 pub mod crypto;
 pub mod noise;
+pub mod paths;
 pub mod ubus;
 
 use std::fmt;
 use serde::{Deserialize, Serialize};
 
-/// Top-level WebSocket message sent from `opnsense-agent` to `opnsense-server`.
+/// Top-level WebSocket message sent from `opnos-agent` to `opnos-server`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEnvelope {
@@ -19,7 +20,7 @@ pub enum AgentEnvelope {
     TestApResponse(TestApResponsePayload),
 }
 
-/// Top-level WebSocket message sent from `opnsense-server` down to `opnsense-agent`
+/// Top-level WebSocket message sent from `opnos-server` down to `opnos-agent`
 /// over the encrypted Noise_IK transport.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -389,7 +390,7 @@ pub struct RevokeAgentRequest {
 
 // --- OpenWrt ubus Access Point & Topology Types ---
 
-/// Full AP configuration pushed from `opnsense-server` to `opnsense-agent` over Noise_IK.
+/// Full AP configuration pushed from `opnos-server` to `opnos-agent` over Noise_IK.
 /// Custom `Debug` omits password material so secrets never leak to logs.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OpenWrtApConfig {

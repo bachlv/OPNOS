@@ -10,7 +10,8 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::{middleware, Router};
-use opnsense_shared::noise::StaticKeypair;
+use opnos_shared::noise::StaticKeypair;
+use opnos_shared::paths::existing_or_default;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::db::Database;
@@ -56,7 +57,9 @@ impl ServerConfig {
             listen_addr: std::env::var("LISTEN_ADDR")
                 .unwrap_or_else(|_| "0.0.0.0:8090".to_string()),
             db_path: std::env::var("DB_PATH")
-                .unwrap_or_else(|_| "/data/opnsense-os.db".to_string()),
+                .unwrap_or_else(|_| {
+                    existing_or_default(&["/data/opnsense-os.db"], "/data/opnos.db").to_string()
+                }),
             agent_token: std::env::var("AGENT_TOKEN").unwrap_or_default(),
             server_key_path,
             allowed_agent_pubkeys,

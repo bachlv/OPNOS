@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use opnsense_shared::{
+use opnos_shared::{
     ActiveConnection, ClientTrafficSample, ClientTrafficSeed, DeviceInfo, DeviceStatus,
     DnsQueryEvent, GatewayHealth, GatewaySource, GatewayStatus, HelloPayload, InterfaceRate,
     SystemSnapshot,

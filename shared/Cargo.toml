@@ -1,5 +1,5 @@
 [package]
-name = "opnsense-shared"
+name = "opnos-shared"
 version.workspace = true
 edition.workspace = true
 

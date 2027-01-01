@@ -1,5 +1,5 @@
-use opnsense_shared::crypto::{decrypt_secret, encrypt_secret};
-use opnsense_shared::noise::{NoiseError, StaticKeypair};
+use opnos_shared::crypto::{decrypt_secret, encrypt_secret};
+use opnos_shared::noise::{NoiseError, StaticKeypair};
 use rusqlite::{params, Connection, OptionalExtension, Result, Transaction, TransactionBehavior};
 use subtle::ConstantTimeEq;
 

@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use opnsense_shared::noise::{NoiseError, StaticKeypair, NOISE_PATTERN};
+use opnos_shared::noise::{NoiseError, StaticKeypair, NOISE_PATTERN};
 
 pub(crate) struct NoiseIdentity {
     path: Option<PathBuf>,

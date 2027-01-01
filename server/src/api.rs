@@ -8,8 +8,8 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use opnsense_shared::noise::NOISE_PATTERN;
-use opnsense_shared::{
+use opnos_shared::noise::NOISE_PATTERN;
+use opnos_shared::{
     AccessPointsResponse, AdoptAgentRequest, AllFlowsResponse, ClientDnsResponse,
     ClientFlowsResponse, ClientHistoryResponse, CreateApRequest, DevicesResponse, HealthResponse,
     HistoryResponse, PresenceResponse, RevokeAgentRequest, StatusResponse, TestApHttpRequest,

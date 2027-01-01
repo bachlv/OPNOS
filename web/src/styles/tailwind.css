@@ -6,7 +6,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ==========================================================================
-   OPNsense OS — Porcelain Light | Graphite Dark Design System
+   OPNOS — Porcelain Light | Graphite Dark Design System
    shadcn/ui (Base UI mira preset) + Tailwind CSS v4 tokens
    Directional rates: Upload Blue (--rate-up), Download Green (--rate-down)
    ========================================================================== */
@@ -198,7 +198,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* OPNsense OS / HomeLab OS extended tokens */
+  /* OPNOS / HomeLab OS extended tokens */
   --color-canvas: var(--u5-canvas);
   --color-m-bg: var(--u5-m-bg);
   --color-surface: var(--u5-surface);

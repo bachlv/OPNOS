@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use opnsense_shared::{DeviceInfo, GatewayHistoryPoint, HistoryPoint, InterfaceHistoryPoint};
+use opnos_shared::{DeviceInfo, GatewayHistoryPoint, HistoryPoint, InterfaceHistoryPoint};
 use rusqlite::{params, Transaction};
 
 use super::Database;

@@ -4,6 +4,7 @@ use blake2::{Blake2s256, Digest};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 
+// Part of the v1 ciphertext format. Stored AP credentials depend on these bytes.
 const SECRET_DOMAIN_SEP: &[u8] = b"opnsense-os:openwrt-ap-secret:v1";
 const SECRET_PREFIX: &str = "v1:";
 const NONCE_LEN: usize = 12;

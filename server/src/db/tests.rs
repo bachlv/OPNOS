@@ -1,4 +1,4 @@
-use opnsense_shared::{
+use opnos_shared::{
     DeviceInfo, DeviceStatus, GatewayHistoryPoint, HistoryPoint, InterfaceHistoryPoint,
 };
 use rusqlite::params;

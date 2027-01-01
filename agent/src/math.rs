@@ -1,6 +1,6 @@
 use std::net::Ipv6Addr;
 
-use opnsense_shared::InterfaceRate;
+use opnos_shared::InterfaceRate;
 
 /// Raw CPU tick counters from FreeBSD `kern.cp_time`: [user, nice, sys, intr, idle].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

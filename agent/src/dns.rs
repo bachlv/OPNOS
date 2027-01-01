@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use opnsense_shared::{DeviceInfo, DnsQueryEvent};
+use opnos_shared::{DeviceInfo, DnsQueryEvent};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;

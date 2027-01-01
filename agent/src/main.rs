@@ -1,5 +1,5 @@
-use opnsense_agent::config::AgentConfig;
-use opnsense_agent::run_agent;
+use opnos_agent::config::AgentConfig;
+use opnos_agent::run_agent;
 use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -12,7 +12,19 @@ async fn main() {
         )
         .init();
 
-    let mock_flag = std::env::args().any(|a| a == "--mock");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [arg] if arg == "--help" || arg == "-h" => {
+            println!("Usage: opnos-agent [--mock]");
+            return;
+        }
+        [arg] if arg == "--version" || arg == "-V" => {
+            println!("opnos-agent {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        _ => {}
+    }
+    let mock_flag = args.iter().any(|arg| arg == "--mock");
     let config = AgentConfig::from_env(mock_flag);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

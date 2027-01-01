@@ -147,8 +147,8 @@ export function AppShell({
             type="button"
             onClick={() => onSelectSection("overview")}
             className="flex h-[44px] w-[50px] shrink-0 cursor-pointer items-center justify-center transition-[background-color,transform] duration-150 hover:bg-hover active:scale-92"
-            title="OPNsense OS — Overview"
-            aria-label="OPNsense OS Overview"
+            title="OPNOS — Overview"
+            aria-label="OPNOS Overview"
           >
             <BrandMark size={22} />
           </button>
@@ -290,7 +290,7 @@ export function AppShell({
           className="flex shrink-0 items-center justify-center gap-2 border-b border-hairline bg-bad-soft px-4 py-1 text-[12px] font-medium text-bad"
         >
           <Activity size={13} />
-          <span>Connection to opnsense-server lost — reconnecting automatically…</span>
+          <span>Connection to opnos-server lost — reconnecting automatically…</span>
         </div>
       )}
 
@@ -304,7 +304,7 @@ export function AppShell({
               <ShieldCheck size={14} className="shrink-0 text-blue" />
               <span className="font-medium">Ready to adopt</span>
               <span className="text-[11px] text-ink-2 tabular-nums">
-                {agent.hostname ?? "opnsense-agent"} · {agent.fingerprint}
+                {agent.hostname ?? "opnos-agent"} · {agent.fingerprint}
               </span>
               <Button
                 type="button"

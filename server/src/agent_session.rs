@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use opnsense_shared::noise::{
+use opnos_shared::noise::{
     NoiseResponderHandshake, NOISE_PATTERN, WS_CLOSE_PENDING_ADOPTION, WS_REASON_PENDING_ADOPTION,
 };
-use opnsense_shared::{AgentEnvelope, ServerEnvelope};
+use opnos_shared::{AgentEnvelope, ServerEnvelope};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 

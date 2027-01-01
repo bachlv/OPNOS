@@ -22,13 +22,13 @@ const SECTION_PATHS: Record<NavSection, string> = {
 };
 
 const SECTION_TITLES: Record<NavSection, string> = {
-  overview: "Overview — OPNsense OS",
-  topology: "Topology — OPNsense OS",
-  interfaces: "Interfaces — OPNsense OS",
-  gateways: "Gateways — OPNsense OS",
-  clients: "Clients — OPNsense OS",
-  timeline: "Timeline — OPNsense OS",
-  settings: "Settings — OPNsense OS",
+  overview: "Overview — OPNOS",
+  topology: "Topology — OPNOS",
+  interfaces: "Interfaces — OPNOS",
+  gateways: "Gateways — OPNOS",
+  clients: "Clients — OPNOS",
+  timeline: "Timeline — OPNOS",
+  settings: "Settings — OPNOS",
 };
 
 function parseSettingsTab(raw?: string): { tab: SettingsTab; canonicalize: boolean } {

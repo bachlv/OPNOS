@@ -120,7 +120,7 @@ interface SettingsViewProps {
 
 function getRuntimeAgentWsUrl(): string {
   if (typeof window === "undefined" || !window.location?.host) {
-    return "wss://opnsense-os.example.com/ws/agent";
+    return "wss://opnos.example.com/ws/agent";
   }
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}/ws/agent`;
@@ -200,7 +200,6 @@ export function SettingsView({
     return [
       `AGENT_SERVER_URL=${agentWsUrl}`,
       `AGENT_SERVER_PUBKEY=${serverPubkey}`,
-      `AGENT_KEY_PATH=/usr/local/etc/opnsense-os-agent.key`,
     ].join("\n");
   }, [agentWsUrl, transport?.server_pubkey]);
 
@@ -289,7 +288,7 @@ export function SettingsView({
   const revokeLabel = revokeTarget
     ? revokeTarget.hostname ||
       (revokeTarget.connected && hello?.hostname) ||
-      "OPNsense Agent"
+      "OPNOS Agent"
     : "";
 
   return (
@@ -351,7 +350,7 @@ export function SettingsView({
 
         <div className="mt-auto flex flex-col px-2 pb-3 text-[11px] leading-relaxed text-ink-3">
           <Separator className="mb-3" />
-          <div className="font-medium text-ink-2">OPNsense OS</div>
+          <div className="font-medium text-ink-2">OPNOS</div>
           <div className="tabular-nums">
             {hello?.os_version || "Noise_IK Transport"}
           </div>
@@ -578,7 +577,7 @@ export function SettingsView({
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="truncate font-medium text-ink">
-                                    {agent.hostname || "opnsense-agent"}
+                                    {agent.hostname || "opnos-agent"}
                                   </span>
                                   <Badge variant="warn">
                                     <StatusDot tone="warn" size="xs" />
@@ -675,7 +674,7 @@ export function SettingsView({
                         const label =
                           agent.hostname ||
                           (agent.connected && hello?.hostname) ||
-                          "OPNsense Agent";
+                          "OPNOS Agent";
                         const isEnvManaged = agent.source === "env";
                         const copyKeyId = `adopted-pk:${agent.pubkey}`;
                         const copyFpId = `adopted-fp:${agent.pubkey}`;
@@ -877,7 +876,7 @@ export function SettingsView({
                               ? "Receiving 1s encrypted updates over Noise_IK."
                               : wsConnected
                                 ? "Server connected; waiting for router agent."
-                                : "Reconnecting to opnsense-server…"}
+                                : "Reconnecting to opnos-server…"}
                         </div>
                       </div>
                       <Button

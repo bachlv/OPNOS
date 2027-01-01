@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::env;
 
+use opnos_shared::paths::existing_or_default;
+
 pub const DEFAULT_INTERFACE_MAP: &str =
     "pppoe0=WAN,igc0=LAN,igc1=NAS,vtnet1=PRXMX,vtnet0=GPON,vlan0.2=IoT,wg1=ProtonSG,wg2=ProtonVN,tailscale0=TLSCL";
 pub const DEFAULT_WAN_PROBES: &str = "Cloudflare=1.1.1.1:443,Google=8.8.8.8:443";
-pub const DEFAULT_AGENT_KEY_PATH: &str = "/usr/local/etc/opnsense-agent.key";
+pub const DEFAULT_AGENT_KEY_PATH: &str = "/usr/local/etc/opnos-agent.key";
 
 #[derive(Debug, Clone)]
 pub struct ProbeTarget {
@@ -59,10 +61,14 @@ impl AgentConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| {
                 if mock_mode && cfg!(not(target_os = "freebsd")) {
-                    "./opnsense-agent-mock.key".to_string()
+                    existing_or_default(&["./opnsense-agent-mock.key"], "./opnos-agent-mock.key")
                 } else {
-                    DEFAULT_AGENT_KEY_PATH.to_string()
+                    existing_or_default(
+                        &["/usr/local/etc/opnsense-agent.key", "/usr/local/etc/opnsense-os-agent.key"],
+                        DEFAULT_AGENT_KEY_PATH,
+                    )
                 }
+                .to_string()
             });
         let iface_raw =
             env::var("INTERFACE_MAP").unwrap_or_else(|_| DEFAULT_INTERFACE_MAP.to_string());

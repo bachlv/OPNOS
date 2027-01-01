@@ -16,7 +16,8 @@ import type { ClientDetailTab, DeviceInfo, SettingsTab, ThemePreference } from "
 
 function getInitialThemePref(): ThemePreference {
   try {
-    const saved = window.localStorage.getItem("opnsense-os-theme");
+    const saved = window.localStorage.getItem("opnos-theme") ??
+      window.localStorage.getItem("opnsense-os-theme");
     if (saved === "dark" || saved === "light" || saved === "system") return saved;
     return "system";
   } catch {
@@ -56,7 +57,7 @@ export function App() {
       meta.setAttribute("content", dark ? "#0d0e11" : isDesktop ? "#ffffff" : "#f4f5f7");
     }
     try {
-      window.localStorage.setItem("opnsense-os-theme", themePref);
+      window.localStorage.setItem("opnos-theme", themePref);
     } catch {
       // ignore storage errors
     }

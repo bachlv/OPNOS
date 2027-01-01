@@ -4,12 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="application-name" content="OPNOS" />
     <meta name="theme-color" content="#0d0e11" />
-    <title>OPNsense OS — Network Console</title>
+    <title>OPNOS — Network Console</title>
     <script>
       (function () {
         try {
-          var pref = localStorage.getItem("opnsense-os-theme");
+          var pref = localStorage.getItem("opnos-theme") ?? localStorage.getItem("opnsense-os-theme");
           var isDark =
             pref === "dark" ||
             (pref !== "light" &&

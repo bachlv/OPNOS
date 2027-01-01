@@ -64,7 +64,7 @@ const OPENWRT_RO_SNIPPET = `# Run on your OpenWrt AP over SSH (read-only ubus ac
 cat <<'EOF' > /usr/share/rpcd/acl.d/opnos-ro.json
 {
   "opnos-ro": {
-    "description": "OPNsense OS read-only AP telemetry",
+    "description": "OPNOS read-only AP telemetry",
     "read": {
       "ubus": {
         "system": ["board", "info"],
@@ -282,7 +282,7 @@ export function AccessPointsSettings({
         if (res.ok) {
           setNotice({
             tone: "ok",
-            text: `Paired ${form.name.trim()} and synced configuration to opnsense-agent.`,
+            text: `Paired ${form.name.trim()} and synced configuration to opnos-agent.`,
           });
           closeForm();
         } else {
@@ -301,7 +301,7 @@ export function AccessPointsSettings({
         if (res.ok) {
           setNotice({
             tone: "ok",
-            text: `Updated ${form.name.trim()} and pushed config to opnsense-agent.`,
+            text: `Updated ${form.name.trim()} and pushed config to opnos-agent.`,
           });
           closeForm();
         } else {
@@ -737,7 +737,7 @@ export function AccessPointsSettings({
                   htmlFor="ap-enabled"
                   className="cursor-pointer text-[12px] font-normal text-ink-2"
                 >
-                  Poll this AP over LAN via opnsense-agent (~5s interval)
+                  Poll this AP over LAN via opnos-agent (~5s interval)
                 </Label>
                 <Switch
                   id="ap-enabled"
@@ -842,7 +842,7 @@ export function AccessPointsSettings({
             </AlertDialogMedia>
             <AlertDialogTitle>Remove {deleteTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Stored encrypted ubus credentials will be deleted and opnsense-agent will
+              Stored encrypted ubus credentials will be deleted and opnos-agent will
               stop polling this AP immediately.
             </AlertDialogDescription>
           </AlertDialogHeader>

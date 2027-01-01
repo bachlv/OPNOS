@@ -1,8 +1,0 @@
-#!/bin/sh
-#
-# OPNsense start syshook
-# Install to: /usr/local/etc/rc.syshook.d/start/96-opnsense-os-agent (chmod 0755)
-
-echo -n "Starting opnsense-os-agent..."
-/usr/local/etc/rc.d/opnsense_os_agent onestart
-echo "done."

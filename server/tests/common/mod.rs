@@ -4,7 +4,7 @@ use axum::response::Response;
 use axum::Router;
 use tower::ServiceExt;
 
-pub const ORIGIN: &str = "https://opnsense-os.example.com";
+pub const ORIGIN: &str = "https://opnos.example.com";
 pub const EMAIL: &str = "admin@example.com";
 pub const PASSWORD: &str = "test-password-replace-me";
 

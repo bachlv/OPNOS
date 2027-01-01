@@ -926,12 +926,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
-name = "opnsense-agent"
+name = "opnos-agent"
 version = "0.1.0"
 dependencies = [
  "futures-util",
  "libc",
- "opnsense-shared",
+ "opnos-shared",
  "serde",
  "serde_json",
  "tokio",
@@ -941,7 +941,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "opnsense-server"
+name = "opnos-server"
 version = "0.1.0"
 dependencies = [
  "argon2",
@@ -952,8 +952,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "http-body-util",
- "opnsense-agent",
- "opnsense-shared",
+ "opnos-agent",
+ "opnos-shared",
  "rpassword",
  "rusqlite",
  "serde",
@@ -970,7 +970,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "opnsense-shared"
+name = "opnos-shared"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

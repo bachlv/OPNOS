@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use opnsense_shared::{DeviceInfo, DeviceStatus};
+use opnos_shared::{DeviceInfo, DeviceStatus};
 use tokio::process::Command;
 use tracing::warn;
 

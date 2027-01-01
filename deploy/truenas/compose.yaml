@@ -1,20 +1,21 @@
 services:
-  opnsense-os:
-    image: opnsense-os:latest
-    container_name: opnsense-os
+  opnos:
+    image: opnos:latest
+    container_name: opnos
     restart: unless-stopped
     ports:
       # Direct link for OPNsense agent (192.168.20.1 -> 192.168.20.2:8090)
       - "192.168.20.2:8090:8090"
     environment:
       LISTEN_ADDR: "0.0.0.0:8090"
-      DB_PATH: "/data/opnsense-os.db"
+      # Optional explicit database path. With no override, reuse the legacy DB if present.
+      # DB_PATH: "/data/opnos.db"
       # Persistent server X25519 key (auto-generated with 0600 perms in /data if missing)
       SERVER_KEY_PATH: "/data/server.key"
       # Optional: comma-separated pre-authorized agent Base64 X25519 pubkeys (otherwise adopt via UI/API)
       # ALLOWED_AGENT_PUBKEYS: "replace-with-agent-x25519-pubkey-base64="
       WEB_DIR: "/app/web/dist"
-      WEB_ORIGIN: "https://opnsense-os.example.com"
+      WEB_ORIGIN: "https://opnos.example.com"
       RUST_LOG: "info"
     volumes:
       - ./data:/data
@@ -25,7 +26,7 @@ services:
       retries: 3
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.opnsense-os.rule=Host(`opnsense-os.example.com`)"
-      - "traefik.http.routers.opnsense-os.entrypoints=websecure"
-      - "traefik.http.routers.opnsense-os.tls=true"
-      - "traefik.http.services.opnsense-os.loadbalancer.server.port=8090"
+      - "traefik.http.routers.opnos.rule=Host(`opnos.example.com`)"
+      - "traefik.http.routers.opnos.entrypoints=websecure"
+      - "traefik.http.routers.opnos.tls=true"
+      - "traefik.http.services.opnos.loadbalancer.server.port=8090"
