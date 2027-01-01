@@ -130,15 +130,15 @@ function classifyDeviceTypeBucket(c: TopologyClientNode): {
 } {
   switch (c.device_type) {
     case "personal":
-      return { key: "type-personal", label: "Personal", color: "var(--u5-blue)", icon: "personal" };
+      return { key: "type-personal", label: "Personal", color: "var(--o5-blue)", icon: "personal" };
     case "media":
-      return { key: "type-media", label: "Media & audio", color: "var(--u5-blue)", icon: "media" };
+      return { key: "type-media", label: "Media & audio", color: "var(--o5-blue)", icon: "media" };
     case "server":
-      return { key: "type-server", label: "Servers & NAS", color: "var(--u5-purple)", icon: "server" };
+      return { key: "type-server", label: "Servers & NAS", color: "var(--o5-purple)", icon: "server" };
     case "network":
-      return { key: "type-network", label: "Network", color: "var(--u5-cyan)", icon: "wired" };
+      return { key: "type-network", label: "Network", color: "var(--o5-cyan)", icon: "wired" };
     default:
-      return { key: "type-iot", label: "Smart Home IoT", color: "var(--u5-warn)", icon: "iot" };
+      return { key: "type-iot", label: "Smart Home IoT", color: "var(--o5-warn)", icon: "iot" };
   }
 }
 
@@ -151,21 +151,21 @@ function classifyLinkBandBucket(c: TopologyClientNode): {
   const netUp = (c.network || "LAN").toUpperCase();
   if (c.band === "wired" || !c.ap_id) {
     if (netUp === "NAS") {
-      return { key: "wired-nas", label: "NAS (Wired)", color: "var(--u5-purple)", icon: "server" };
+      return { key: "wired-nas", label: "NAS (Wired)", color: "var(--o5-purple)", icon: "server" };
     }
     if (netUp === "PRXMX") {
-      return { key: "wired-prxmx", label: "PRXMX (Wired)", color: "var(--u5-cyan)", icon: "server" };
+      return { key: "wired-prxmx", label: "PRXMX (Wired)", color: "var(--o5-cyan)", icon: "server" };
     }
     if (netUp === "IOT") {
-      return { key: "wired-iot", label: "IoT (Wired)", color: "var(--u5-warn)", icon: "iot" };
+      return { key: "wired-iot", label: "IoT (Wired)", color: "var(--o5-warn)", icon: "iot" };
     }
-    return { key: "wired-lan", label: "Wired (LAN)", color: "var(--u5-blue)", icon: "wired" };
+    return { key: "wired-lan", label: "Wired (LAN)", color: "var(--o5-blue)", icon: "wired" };
   }
   if (netUp === "IOT") {
     return {
       key: c.band === "5g" ? "iot-5g" : "iot-24g",
       label: c.ssid ? `${c.ssid} (IoT)` : "IoT Wi-Fi",
-      color: "var(--u5-warn)",
+      color: "var(--o5-warn)",
       icon: "iot",
     };
   }
@@ -173,7 +173,7 @@ function classifyLinkBandBucket(c: TopologyClientNode): {
     return {
       key: "band-5g",
       label: c.ssid ? `${c.ssid} (5G)` : "5 GHz Wi-Fi",
-      color: "var(--u5-blue)",
+      color: "var(--o5-blue)",
       icon: "wifi",
     };
   }
@@ -181,14 +181,14 @@ function classifyLinkBandBucket(c: TopologyClientNode): {
     return {
       key: "band-6g",
       label: c.ssid ? `${c.ssid} (6G)` : "6 GHz Wi-Fi",
-      color: "var(--u5-purple)",
+      color: "var(--o5-purple)",
       icon: "wifi",
     };
   }
   return {
     key: "band-24g",
     label: c.ssid ? `${c.ssid} (2.4G)` : "2.4 GHz Wi-Fi",
-    color: "var(--u5-ok)",
+    color: "var(--o5-ok)",
     icon: "wifi",
   };
 }

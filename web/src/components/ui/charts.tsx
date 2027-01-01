@@ -294,7 +294,7 @@ export function DualBarChart({
             y1={Math.round(midY * 0.5)}
             x2={measuredW}
             y2={Math.round(midY * 0.5)}
-            stroke="var(--u5-hairline)"
+            stroke="var(--o5-hairline)"
             strokeWidth={1}
             strokeDasharray="3 4"
             vectorEffect="non-scaling-stroke"
@@ -304,7 +304,7 @@ export function DualBarChart({
             y1={midY}
             x2={measuredW}
             y2={midY}
-            stroke="var(--u5-border)"
+            stroke="var(--o5-border)"
             strokeWidth={1}
             vectorEffect="non-scaling-stroke"
           />
@@ -313,7 +313,7 @@ export function DualBarChart({
             y1={Math.round(svgH - midY * 0.5)}
             x2={measuredW}
             y2={Math.round(svgH - midY * 0.5)}
-            stroke="var(--u5-hairline)"
+            stroke="var(--o5-hairline)"
             strokeWidth={1}
             strokeDasharray="3 4"
             vectorEffect="non-scaling-stroke"
@@ -344,7 +344,7 @@ export function DualBarChart({
               y1={2}
               x2={activeBar.x}
               y2={svgH - 2}
-              stroke="var(--u5-ink-3)"
+              stroke="var(--o5-ink-3)"
               strokeWidth={1}
               strokeDasharray="2 3"
               vectorEffect="non-scaling-stroke"
@@ -402,12 +402,12 @@ export function LineHealthBar({ segments }: { segments: HealthSegment[] }) {
       {segments.map((slot, idx) => {
         const color =
           slot.status === "outage"
-            ? "var(--u5-bad)"
+            ? "var(--o5-bad)"
             : slot.status === "degraded"
-              ? "var(--u5-warn)"
+              ? "var(--o5-warn)"
               : slot.status === "unknown"
-                ? "var(--u5-border)"
-                : "var(--u5-ok)";
+                ? "var(--o5-border)"
+                : "var(--o5-ok)";
         return (
           <div
             key={idx}
@@ -503,7 +503,7 @@ export function MiniSparkline({
         y1={hasUp ? mid : height - 0.5}
         x2={width}
         y2={hasUp ? mid : height - 0.5}
-        stroke="var(--u5-hairline)"
+        stroke="var(--o5-hairline)"
         strokeWidth={1}
       />
       {downD && (
@@ -564,7 +564,7 @@ export function LatencySparkline({
   }, []);
 
   const strokeColor =
-    tone === "bad" ? "var(--u5-bad)" : tone === "warn" ? "var(--u5-warn)" : "var(--u5-blue)";
+    tone === "bad" ? "var(--o5-bad)" : tone === "warn" ? "var(--o5-warn)" : "var(--o5-blue)";
 
   const { line, area, pts } = useMemo(() => {
     if (values.length === 0) {
@@ -633,7 +633,7 @@ export function LatencySparkline({
               y1={height - 1}
               x2={width}
               y2={height - 1}
-              stroke="var(--u5-hairline)"
+              stroke="var(--o5-hairline)"
               strokeWidth={1}
             />
             {area && <path d={area} fill={`url(#lat-${uid})`} />}
@@ -654,7 +654,7 @@ export function LatencySparkline({
                   y1={2}
                   x2={active.x}
                   y2={height - 2}
-                  stroke="var(--u5-ink-3)"
+                  stroke="var(--o5-ink-3)"
                   strokeDasharray="2 2"
                   strokeWidth={1}
                 />
@@ -663,7 +663,7 @@ export function LatencySparkline({
                   cy={active.y}
                   r="3"
                   fill={strokeColor}
-                  stroke="var(--u5-surface)"
+                  stroke="var(--o5-surface)"
                   strokeWidth="1.5"
                 />
               </>

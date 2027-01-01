@@ -13,13 +13,13 @@ const KNOWN_SERVICES: ReadonlyArray<{
   bg: string;
   fg: string;
 }> = [
-  { re: /(^|\.)(github|githubusercontent|githubassets|ghcr)\./i, letter: "G", bg: "rgba(100,116,139,0.16)", fg: "var(--u5-ink)" },
+  { re: /(^|\.)(github|githubusercontent|githubassets|ghcr)\./i, letter: "G", bg: "rgba(100,116,139,0.16)", fg: "var(--o5-ink)" },
   { re: /(^|\.)(figma)\./i, letter: "F", bg: "rgba(162,89,255,0.16)", fg: "#a259ff" },
   { re: /(^|\.)(google|googleapis|gstatic|googleusercontent|1e100)\./i, letter: "G", bg: "rgba(66,133,244,0.15)", fg: "#4285f4" },
   { re: /(^|\.)(youtube|googlevideo|ytimg|youtu\.be)/i, letter: "Y", bg: "rgba(239,68,68,0.15)", fg: "#ef4444" },
   { re: /(^|\.)(spotify|scdn)\./i, letter: "S", bg: "rgba(29,185,84,0.15)", fg: "#1db954" },
-  { re: /(^|\.)(wikipedia|wikimedia)\./i, letter: "W", bg: "rgba(148,163,184,0.18)", fg: "var(--u5-ink)" },
-  { re: /(^|\.)(apple|icloud|mzstatic|aaplimg|cdn-apple)\./i, letter: "A", bg: "rgba(148,163,184,0.18)", fg: "var(--u5-ink)" },
+  { re: /(^|\.)(wikipedia|wikimedia)\./i, letter: "W", bg: "rgba(148,163,184,0.18)", fg: "var(--o5-ink)" },
+  { re: /(^|\.)(apple|icloud|mzstatic|aaplimg|cdn-apple)\./i, letter: "A", bg: "rgba(148,163,184,0.18)", fg: "var(--o5-ink)" },
   { re: /(^|\.)(cloudflare|cloudflare-dns|workers\.dev|pages\.dev)/i, letter: "C", bg: "rgba(249,115,22,0.15)", fg: "#f97316" },
   { re: /(^|\.)(anthropic|claude)\./i, letter: "A", bg: "rgba(217,119,87,0.18)", fg: "#d97757" },
   { re: /(^|\.)(openai|chatgpt|oaiusercontent)\./i, letter: "O", bg: "rgba(16,185,129,0.15)", fg: "#10b981" },
@@ -27,7 +27,7 @@ const KNOWN_SERVICES: ReadonlyArray<{
   { re: /(^|\.)(microsoft|azure|live|office|windows|msedge)\./i, letter: "M", bg: "rgba(59,130,246,0.16)", fg: "#3b82f6" },
   { re: /(^|\.)(amazonaws|cloudfront|awsstatic)\./i, letter: "A", bg: "rgba(245,158,11,0.15)", fg: "#f59e0b" },
   { re: /(^|\.)(discord|discordapp)\./i, letter: "D", bg: "rgba(88,101,242,0.16)", fg: "#6366f1" },
-  { re: /(^|\.)(tailscale)\./i, letter: "T", bg: "rgba(59,139,255,0.16)", fg: "var(--u5-blue)" },
+  { re: /(^|\.)(tailscale)\./i, letter: "T", bg: "rgba(59,139,255,0.16)", fg: "var(--o5-blue)" },
   { re: /(^|\.)(jsdelivr|unpkg|npmjs)\./i, letter: "J", bg: "rgba(234,88,12,0.15)", fg: "#ea580c" },
 ];
 
@@ -80,16 +80,16 @@ function resolveMonogram(rawHost: string, action?: ConnectionAction): MonogramSt
   if (isLocalHost(host, action)) {
     return {
       letter: "L",
-      bg: "var(--u5-ok-soft)",
-      fg: "var(--u5-ok)",
+      bg: "var(--o5-ok-soft)",
+      fg: "var(--o5-ok)",
       kind: "local",
     };
   }
   if (isIpLiteral(host)) {
     return {
       letter: "•",
-      bg: action === "vpn" ? "var(--u5-blue-soft)" : "var(--u5-subtle)",
-      fg: action === "vpn" ? "var(--u5-blue)" : "var(--u5-ink-3)",
+      bg: action === "vpn" ? "var(--o5-blue-soft)" : "var(--o5-subtle)",
+      fg: action === "vpn" ? "var(--o5-blue)" : "var(--o5-ink-3)",
       kind: "ip",
     };
   }

@@ -594,10 +594,10 @@ export function OverviewView({
                   style={{
                     color:
                       healthPct >= 95
-                        ? "var(--u5-ok)"
+                        ? "var(--o5-ok)"
                         : healthPct >= 75
-                          ? "var(--u5-warn)"
-                          : "var(--u5-bad)",
+                          ? "var(--o5-warn)"
+                          : "var(--o5-bad)",
                   }}
                 >
                   {healthPct.toFixed(2)}%
@@ -726,8 +726,8 @@ export function OverviewView({
                   style={{
                     color:
                       agentConnected && transport.encrypted
-                        ? "var(--u5-ok)"
-                        : "var(--u5-ink-3)",
+                        ? "var(--o5-ok)"
+                        : "var(--o5-ink-3)",
                   }}
                   title={transport.protocol}
                 >
@@ -1058,10 +1058,10 @@ export function OverviewView({
                           className="inline-block min-w-[56px] text-right text-[12px] font-medium"
                           style={{
                             color: isDown
-                              ? "var(--u5-bad)"
+                              ? "var(--o5-bad)"
                               : gw.status === "degraded"
-                                ? "var(--u5-warn)"
-                                : "var(--u5-ink)",
+                                ? "var(--o5-warn)"
+                                : "var(--o5-ink)",
                           }}
                         >
                           {isDown ? "Down" : formatRtt(gw.rtt_ms)}

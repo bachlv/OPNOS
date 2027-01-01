@@ -128,7 +128,7 @@ function GroupPillNode({
   count?: number;
   narrow: boolean;
 }) {
-  const col = badgeColor || "var(--u5-blue)";
+  const col = badgeColor || "var(--o5-blue)";
   const renderIcon = () => {
     switch (badgeIcon) {
       case "personal":
@@ -148,8 +148,8 @@ function GroupPillNode({
 
   return (
     <div
-      className={`flex h-10 ${narrow ? "w-[126px]" : "w-[168px]"} items-center justify-between gap-1.5 rounded-[var(--u5-r-panel)] border bg-surface px-2.5 shadow-xs transition-colors`}
-      style={{ borderColor: `color-mix(in srgb, ${col} 30%, var(--u5-border))` }}
+      className={`flex h-10 ${narrow ? "w-[126px]" : "w-[168px]"} items-center justify-between gap-1.5 rounded-[var(--o5-r-panel)] border bg-surface px-2.5 shadow-xs transition-colors`}
+      style={{ borderColor: `color-mix(in srgb, ${col} 30%, var(--o5-border))` }}
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <span

@@ -282,8 +282,8 @@ export function ClientLivePanel({
   return (
     <div className="grid grid-cols-1 gap-3 lg:h-[calc(100dvh-268px)] lg:min-h-[420px] lg:grid-cols-12 lg:grid-rows-1 lg:gap-4">
       {/* Left Column: Active connections (5 cols on desktop) */}
-      <Card className="flex max-h-[65dvh] min-h-0 flex-col gap-0 rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-0 ring-0 lg:col-span-5 lg:h-full lg:max-h-none">
-        <div className="flex h-[calc(var(--u5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-hairline pr-2.5 pl-4">
+      <Card className="flex max-h-[65dvh] min-h-0 flex-col gap-0 rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-0 ring-0 lg:col-span-5 lg:h-full lg:max-h-none">
+        <div className="flex h-[calc(var(--o5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-hairline pr-2.5 pl-4">
           <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-ink">
             <Activity size={14} className="shrink-0 text-blue" />
             <span className="truncate">Active connections</span>
@@ -386,8 +386,8 @@ export function ClientLivePanel({
       </Card>
 
       {/* Right Column: Live DNS (7 cols on desktop) */}
-      <Card className="flex max-h-[65dvh] min-h-0 flex-col gap-0 rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-0 ring-0 lg:col-span-7 lg:h-full lg:max-h-none">
-        <div className="flex h-[calc(var(--u5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-hairline pr-2.5 pl-4">
+      <Card className="flex max-h-[65dvh] min-h-0 flex-col gap-0 rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-0 ring-0 lg:col-span-7 lg:h-full lg:max-h-none">
+        <div className="flex h-[calc(var(--o5-ctrl-h)+21px)] shrink-0 items-center justify-between gap-2 border-b border-hairline pr-2.5 pl-4">
           <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-ink">
             <span
               className={`size-2 shrink-0 rounded-full ${
@@ -406,7 +406,7 @@ export function ClientLivePanel({
               variant="outline"
               size="default"
               onClick={handleTogglePaused}
-              className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+              className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
             >
               {dnsPaused ? <Play className="size-3" /> : <Pause className="size-3" />}
               <span>{dnsPaused ? "Resume" : "Pause"}</span>
@@ -419,7 +419,7 @@ export function ClientLivePanel({
                 onClick={() => setDnsRows([])}
                 title="Clear DNS list"
                 aria-label="Clear DNS list"
-                className="size-[var(--u5-ctrl-h)] border-border bg-surface text-ink-2 hover:bg-hover hover:text-ink"
+                className="size-[var(--o5-ctrl-h)] border-border bg-surface text-ink-2 hover:bg-hover hover:text-ink"
               >
                 <Trash2 className="size-3.5" />
               </Button>

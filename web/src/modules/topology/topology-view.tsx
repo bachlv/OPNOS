@@ -353,7 +353,7 @@ export function TopologyView({
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by name / IP"
           aria-label="Filter by name or IP"
-          className="h-[var(--u5-ctrl-h)] rounded-[var(--u5-r-ctrl)] border-[var(--u5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
+          className="h-[var(--o5-ctrl-h)] rounded-[var(--o5-r-ctrl)] border-[var(--o5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
         />
         {query && (
           <button
@@ -501,14 +501,14 @@ export function TopologyView({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter by name / IP"
             aria-label="Filter topology clients"
-            className="h-[var(--u5-ctrl-h)] rounded-[var(--u5-r-ctrl)] border-[var(--u5-ctrl-line)] bg-pill-track pl-8 text-[12px] dark:bg-pill-track"
+            className="h-[var(--o5-ctrl-h)] rounded-[var(--o5-r-ctrl)] border-[var(--o5-ctrl-line)] bg-pill-track pl-8 text-[12px] dark:bg-pill-track"
           />
         </div>
         <Button
           type="button"
           variant="outline"
           onClick={() => setMobileFiltersOpen(true)}
-          className="h-[var(--u5-ctrl-h)] shrink-0 border-border bg-surface text-ink"
+          className="h-[var(--o5-ctrl-h)] shrink-0 border-border bg-surface text-ink"
         >
           <SlidersHorizontal className="size-3.5" />
           <span>Filters</span>

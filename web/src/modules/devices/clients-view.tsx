@@ -214,7 +214,7 @@ function ClientMobileRow({
     >
       <div
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-[var(--u5-r-ctrl)] bg-subtle",
+          "flex size-9 shrink-0 items-center justify-center rounded-[var(--o5-r-ctrl)] bg-subtle",
           !isOnline && "opacity-55",
         )}
       >
@@ -403,7 +403,7 @@ export function ClientsView({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search hostname, IP, MAC, vendor..."
               aria-label="Search clients"
-              className="h-[var(--u5-ctrl-h)] rounded-[var(--u5-r-ctrl)] border-[var(--u5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
+              className="h-[var(--o5-ctrl-h)] rounded-[var(--o5-r-ctrl)] border-[var(--o5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
             />
             {query && (
               <button
@@ -419,7 +419,7 @@ export function ClientsView({
           <button
             type="button"
             onClick={cycleSort}
-            className="shrink-0 cursor-pointer rounded-[var(--u5-r-ctrl)] bg-subtle px-2.5 py-2 text-[11px] font-medium whitespace-nowrap text-blue tabular-nums"
+            className="shrink-0 cursor-pointer rounded-[var(--o5-r-ctrl)] bg-subtle px-2.5 py-2 text-[11px] font-medium whitespace-nowrap text-blue tabular-nums"
           >
             {sortLabel}
           </button>
@@ -483,7 +483,7 @@ export function ClientsView({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search hostname, IP, MAC, vendor..."
               aria-label="Search clients"
-              className="h-[var(--u5-ctrl-h)] rounded-[var(--u5-r-ctrl)] border-[var(--u5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
+              className="h-[var(--o5-ctrl-h)] rounded-[var(--o5-r-ctrl)] border-[var(--o5-ctrl-line)] bg-pill-track pr-7 pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
             />
             {query && (
               <button
@@ -571,7 +571,7 @@ export function ClientsView({
       {/* Mobile Grouped Online / Offline Cards */}
       <div className="md:hidden">
         {filtered.length === 0 ? (
-          <Card className="rounded-[var(--u5-r-panel)] border border-hairline bg-surface px-4 py-12 text-center text-[13px] text-ink-3 ring-0">
+          <Card className="rounded-[var(--o5-r-panel)] border border-hairline bg-surface px-4 py-12 text-center text-[13px] text-ink-3 ring-0">
             No matching clients found.
           </Card>
         ) : (
@@ -581,7 +581,7 @@ export function ClientsView({
                 <h2 className="px-1 text-[12px] font-medium text-ink-3">
                   Online ({onlineRows.length})
                 </h2>
-                <Card className="gap-0 divide-y divide-hairline rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-0 ring-0">
+                <Card className="gap-0 divide-y divide-hairline rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-0 ring-0">
                   {onlineRows.map((dev) => (
                     <ClientMobileRow
                       key={dev.mac}
@@ -597,7 +597,7 @@ export function ClientsView({
                 <h2 className="px-1 text-[12px] font-medium text-ink-3">
                   Offline ({offlineRows.length})
                 </h2>
-                <Card className="gap-0 divide-y divide-hairline rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-0 ring-0">
+                <Card className="gap-0 divide-y divide-hairline rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-0 ring-0">
                   {offlineRows.map((dev) => (
                     <ClientMobileRow
                       key={dev.mac}

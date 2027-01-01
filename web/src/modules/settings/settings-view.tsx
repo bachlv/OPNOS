@@ -281,9 +281,9 @@ export function SettingsView({
   };
 
   const sectionCardCls =
-    "flex flex-col gap-3.5 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none";
+    "flex flex-col gap-3.5 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none";
   const sectionCardTopDividerCls =
-    "flex flex-col gap-3.5 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:border-t lg:border-hairline lg:bg-transparent lg:px-0 lg:pt-5 lg:pb-0 lg:shadow-none";
+    "flex flex-col gap-3.5 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:border-t lg:border-hairline lg:bg-transparent lg:px-0 lg:pt-5 lg:pb-0 lg:shadow-none";
 
   const revokeLabel = revokeTarget
     ? revokeTarget.hostname ||
@@ -302,7 +302,7 @@ export function SettingsView({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search settings"
             aria-label="Search settings"
-            className="h-[var(--u5-ctrl-h)] rounded-[var(--u5-r-ctrl)] border-[var(--u5-ctrl-line)] bg-pill-track pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
+            className="h-[var(--o5-ctrl-h)] rounded-[var(--o5-r-ctrl)] border-[var(--o5-ctrl-line)] bg-pill-track pl-8 text-[12px] focus-visible:bg-surface dark:bg-pill-track"
           />
         </div>
 
@@ -388,7 +388,7 @@ export function SettingsView({
               <div
                 role="status"
                 className={cn(
-                  "rounded-[var(--u5-r-panel)] px-4 py-2.5 text-[12px] font-medium",
+                  "rounded-[var(--o5-r-panel)] px-4 py-2.5 text-[12px] font-medium",
                   notice.tone === "ok"
                     ? "bg-ok-soft text-ok"
                     : "bg-bad-soft text-bad",
@@ -423,7 +423,7 @@ export function SettingsView({
                       variant="outline"
                       disabled={refreshing}
                       onClick={() => void handleRefresh()}
-                      className="order-2 ml-auto h-[var(--u5-ctrl-h)] shrink-0 border-border bg-surface text-ink hover:bg-hover sm:order-3"
+                      className="order-2 ml-auto h-[var(--o5-ctrl-h)] shrink-0 border-border bg-surface text-ink hover:bg-hover sm:order-3"
                     >
                       <RefreshCw
                         className={cn("size-3.5", refreshing && "animate-spin")}
@@ -531,7 +531,7 @@ export function SettingsView({
                         </div>
 
                         {snippetExpanded && (
-                          <pre className="rounded-[var(--u5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink tabular-nums">
+                          <pre className="rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink tabular-nums">
                             {envSnippet}
                           </pre>
                         )}
@@ -629,7 +629,7 @@ export function SettingsView({
                                   variant="outline"
                                   disabled={busyKey !== null}
                                   onClick={() => void handleDismiss(agent)}
-                                  className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+                                  className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
                                 >
                                   {isDismissing ? "Dismissing…" : "Dismiss"}
                                 </Button>
@@ -637,7 +637,7 @@ export function SettingsView({
                                   type="button"
                                   disabled={busyKey !== null}
                                   onClick={() => void handleAdopt(agent)}
-                                  className="h-[var(--u5-ctrl-h)]"
+                                  className="h-[var(--o5-ctrl-h)]"
                                 >
                                   {isAdopting ? "Adopting…" : "Adopt"}
                                 </Button>
@@ -789,7 +789,7 @@ export function SettingsView({
                                       : `Revoke ${label}`
                                   }
                                   onClick={() => setRevokeTarget(agent)}
-                                  className="h-[var(--u5-ctrl-h)] shrink-0"
+                                  className="h-[var(--o5-ctrl-h)] shrink-0"
                                 >
                                   Revoke
                                 </Button>
@@ -883,7 +883,7 @@ export function SettingsView({
                         type="button"
                         variant="outline"
                         onClick={onTogglePaused}
-                        className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+                        className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
                       >
                         {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
                         <span>{paused ? "Resume Live" : "Pause Live"}</span>

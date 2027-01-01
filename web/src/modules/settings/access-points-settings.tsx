@@ -371,9 +371,9 @@ export function AccessPointsSettings({
   }, [form, apNameById]);
 
   const sectionCardCls =
-    "flex flex-col gap-3.5 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none";
+    "flex flex-col gap-3.5 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none";
   const sectionCardTopDividerCls =
-    "flex flex-col gap-3 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:border-t lg:border-hairline lg:bg-transparent lg:px-0 lg:pt-5 lg:pb-0 lg:shadow-none";
+    "flex flex-col gap-3 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:rounded-none lg:border-0 lg:border-t lg:border-hairline lg:bg-transparent lg:px-0 lg:pt-5 lg:pb-0 lg:shadow-none";
 
   return (
     <>
@@ -381,7 +381,7 @@ export function AccessPointsSettings({
         <div
           role="status"
           className={cn(
-            "rounded-[var(--u5-r-panel)] px-4 py-2.5 text-[12px] font-medium",
+            "rounded-[var(--o5-r-panel)] px-4 py-2.5 text-[12px] font-medium",
             notice.tone === "ok"
               ? "bg-ok-soft text-ok"
               : "bg-bad-soft text-bad",
@@ -407,7 +407,7 @@ export function AccessPointsSettings({
               variant="outline"
               disabled={refreshing}
               onClick={() => void handleRefresh()}
-              className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+              className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
             >
               <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
               <span>Refresh</span>
@@ -418,7 +418,7 @@ export function AccessPointsSettings({
                 formTriggerRef.current = event.currentTarget;
                 openCreateForm();
               }}
-              className="h-[var(--u5-ctrl-h)]"
+              className="h-[var(--o5-ctrl-h)]"
             >
               <Plus className="size-3.5" />
               <span>Add AP</span>
@@ -520,7 +520,7 @@ export function AccessPointsSettings({
                           formTriggerRef.current = event.currentTarget;
                           openEditForm(ap);
                         }}
-                        className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+                        className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
                       >
                         <Edit3 className="size-3.5" />
                         <span>Edit</span>
@@ -529,7 +529,7 @@ export function AccessPointsSettings({
                         type="button"
                         variant="destructive-outline"
                         onClick={() => setDeleteTarget(ap)}
-                        className="h-[var(--u5-ctrl-h)]"
+                        className="h-[var(--o5-ctrl-h)]"
                       >
                         <Trash2 className="size-3.5" />
                         <span>Remove</span>
@@ -594,7 +594,7 @@ export function AccessPointsSettings({
         </p>
 
         {snippetExpanded && (
-          <pre className="overflow-x-auto rounded-[var(--u5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed whitespace-pre text-ink tabular-nums">
+          <pre className="overflow-x-auto rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed whitespace-pre text-ink tabular-nums">
             {OPENWRT_RO_SNIPPET}
           </pre>
         )}
@@ -636,7 +636,7 @@ export function AccessPointsSettings({
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     placeholder="Living Room AP"
-                    className="h-[var(--u5-ctrl-h)] bg-surface"
+                    className="h-[var(--o5-ctrl-h)] bg-surface"
                   />
                 </div>
 
@@ -649,7 +649,7 @@ export function AccessPointsSettings({
                     value={form.location}
                     onChange={(e) => setForm({ ...form, location: e.target.value })}
                     placeholder="Living room"
-                    className="h-[var(--u5-ctrl-h)] bg-surface"
+                    className="h-[var(--o5-ctrl-h)] bg-surface"
                   />
                 </div>
 
@@ -663,7 +663,7 @@ export function AccessPointsSettings({
                     value={form.url}
                     onChange={(e) => setForm({ ...form, url: e.target.value })}
                     placeholder="http://192.0.2.98"
-                    className="h-[var(--u5-ctrl-h)] bg-surface tabular-nums"
+                    className="h-[var(--o5-ctrl-h)] bg-surface tabular-nums"
                   />
                 </div>
 
@@ -679,7 +679,7 @@ export function AccessPointsSettings({
                   >
                     <SelectTrigger
                       id="ap-uplink"
-                      className="h-[var(--u5-ctrl-h)] w-full bg-surface text-[12px]"
+                      className="h-[var(--o5-ctrl-h)] w-full bg-surface text-[12px]"
                     >
                       <SelectValue>{currentUplinkLabel}</SelectValue>
                     </SelectTrigger>
@@ -707,7 +707,7 @@ export function AccessPointsSettings({
                     value={form.username}
                     onChange={(e) => setForm({ ...form, username: e.target.value })}
                     placeholder="opnos"
-                    className="h-[var(--u5-ctrl-h)] bg-surface tabular-nums"
+                    className="h-[var(--o5-ctrl-h)] bg-surface tabular-nums"
                   />
                 </div>
 
@@ -727,7 +727,7 @@ export function AccessPointsSettings({
                         : "Leave blank to keep existing"
                     }
                     autoComplete="new-password"
-                    className="h-[var(--u5-ctrl-h)] bg-surface"
+                    className="h-[var(--o5-ctrl-h)] bg-surface"
                   />
                 </div>
               </div>
@@ -794,7 +794,7 @@ export function AccessPointsSettings({
                     (form.mode === "create" && !form.password.trim())
                   }
                   onClick={() => void handleTestConnection()}
-                  className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+                  className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
                 >
                   <Wifi className={cn("size-3.5", testing && "animate-pulse")} />
                   <span>{testing ? "Testing ubus…" : "Test Connection"}</span>
@@ -806,14 +806,14 @@ export function AccessPointsSettings({
                     variant="outline"
                     disabled={saving}
                     onClick={closeForm}
-                    className="h-[var(--u5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
+                    className="h-[var(--o5-ctrl-h)] border-border bg-surface text-ink hover:bg-hover"
                   >
                     Cancel
                   </Button>
                   <Button
                     type="submit"
                     disabled={saving}
-                    className="h-[var(--u5-ctrl-h)]"
+                    className="h-[var(--o5-ctrl-h)]"
                   >
                     {saving
                       ? "Saving…"

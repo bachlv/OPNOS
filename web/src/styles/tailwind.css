@@ -17,147 +17,147 @@
     color-scheme: light;
 
     /* Core HomeLab OS / UniFi OS Tokens (retained for Canvas/Charts & semantics) */
-    --u5-canvas: #ffffff;
-    --u5-m-bg: #f4f5f7;
-    --u5-surface: #ffffff;
-    --u5-subtle: #f2f4f7;
-    --u5-pill-track: #eef0f5;
-    --u5-hover: #f4f6fa;
-    --u5-selected: #edf5ff;
+    --o5-canvas: #ffffff;
+    --o5-m-bg: #f4f5f7;
+    --o5-surface: #ffffff;
+    --o5-subtle: #f2f4f7;
+    --o5-pill-track: #eef0f5;
+    --o5-hover: #f4f6fa;
+    --o5-selected: #edf5ff;
 
-    --u5-hairline: rgba(15, 23, 42, 0.068);
-    --u5-ctrl-line: var(--u5-hairline);
-    --u5-border: #e3e7ef;
-    --u5-border-strong: #d4d9e2;
+    --o5-hairline: rgba(15, 23, 42, 0.068);
+    --o5-ctrl-line: var(--o5-hairline);
+    --o5-border: #e3e7ef;
+    --o5-border-strong: #d4d9e2;
 
-    --u5-ink: #14161a;
-    --u5-ink-2: #4e5665;
-    --u5-ink-3: #6b7382;
-    --u5-offline: #8c94a3;
+    --o5-ink: #14161a;
+    --o5-ink-2: #4e5665;
+    --o5-ink-3: #6b7382;
+    --o5-offline: #8c94a3;
 
-    --u5-blue: #006fff;
-    --u5-blue-hover: #005de0;
-    --u5-blue-soft: rgba(0, 111, 255, 0.09);
-    --u5-ok: #16a34a;
-    --u5-ok-soft: rgba(22, 163, 74, 0.11);
-    --u5-warn: #d97706;
-    --u5-warn-soft: rgba(217, 119, 6, 0.11);
-    --u5-bad: #dc2626;
-    --u5-bad-hover: #c81e1e;
-    --u5-bad-soft: rgba(220, 38, 38, 0.1);
-    --u5-purple: #7c3aed;
-    --u5-purple-soft: rgba(124, 58, 237, 0.1);
-    --u5-cyan: #0891b2;
-    --u5-cyan-soft: rgba(8, 145, 178, 0.1);
+    --o5-blue: #006fff;
+    --o5-blue-hover: #005de0;
+    --o5-blue-soft: rgba(0, 111, 255, 0.09);
+    --o5-ok: #16a34a;
+    --o5-ok-soft: rgba(22, 163, 74, 0.11);
+    --o5-warn: #d97706;
+    --o5-warn-soft: rgba(217, 119, 6, 0.11);
+    --o5-bad: #dc2626;
+    --o5-bad-hover: #c81e1e;
+    --o5-bad-soft: rgba(220, 38, 38, 0.1);
+    --o5-purple: #7c3aed;
+    --o5-purple-soft: rgba(124, 58, 237, 0.1);
+    --o5-cyan: #0891b2;
+    --o5-cyan-soft: rgba(8, 145, 178, 0.1);
 
     /* Network Rate & Port Semantics (read via getComputedStyle by Topology canvas) */
     --rate-up: #006fff;
     --rate-down: #16a34a;
-    --u5-port-25g: #006fff;
-    --u5-port-1g: #16a34a;
+    --o5-port-25g: #006fff;
+    --o5-port-1g: #16a34a;
 
-    --u5-backdrop: rgba(15, 23, 42, 0.34);
-    --u5-shadow-seg: 0 1px 2px rgba(15, 23, 42, 0.08);
-    --u5-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --o5-backdrop: rgba(15, 23, 42, 0.34);
+    --o5-shadow-seg: 0 1px 2px rgba(15, 23, 42, 0.08);
+    --o5-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
     /* Responsive Geometry Tokens */
-    --u5-r-xs: 6px;
-    --u5-r-sm: 8px;
-    --u5-r-md: 12px;
-    --u5-r-lg: 16px;
-    --u5-r-panel: var(--u5-r-lg);
-    --u5-r-ctrl: 10px;
-    --u5-r-seg-thumb: 7px;
-    --u5-ctrl-h: 36px;
+    --o5-r-xs: 6px;
+    --o5-r-sm: 8px;
+    --o5-r-md: 12px;
+    --o5-r-lg: 16px;
+    --o5-r-panel: var(--o5-r-lg);
+    --o5-r-ctrl: 10px;
+    --o5-r-seg-thumb: 7px;
+    --o5-ctrl-h: 36px;
 
     /* Typography Scale */
-    --u5-fs-xs: 11px;
-    --u5-fs-sm: 12px;
-    --u5-fs-base: 13px;
-    --u5-fs-md: 14px;
-    --u5-fs-lg: 16px;
+    --o5-fs-xs: 11px;
+    --o5-fs-sm: 12px;
+    --o5-fs-base: 13px;
+    --o5-fs-md: 14px;
+    --o5-fs-lg: 16px;
   }
 
   .dark {
     color-scheme: dark;
 
-    --u5-canvas: #0d0e11;
-    --u5-m-bg: #0d0e11;
-    --u5-surface: #1b1c20;
-    --u5-subtle: #23252b;
-    --u5-pill-track: #181a1f;
-    --u5-hover: #262830;
-    --u5-selected: rgba(59, 139, 255, 0.16);
+    --o5-canvas: #0d0e11;
+    --o5-m-bg: #0d0e11;
+    --o5-surface: #1b1c20;
+    --o5-subtle: #23252b;
+    --o5-pill-track: #181a1f;
+    --o5-hover: #262830;
+    --o5-selected: rgba(59, 139, 255, 0.16);
 
-    --u5-hairline: rgba(255, 255, 255, 0.068);
-    --u5-ctrl-line: var(--u5-hairline);
-    --u5-border: #2c2f38;
-    --u5-border-strong: #3a3f4b;
+    --o5-hairline: rgba(255, 255, 255, 0.068);
+    --o5-ctrl-line: var(--o5-hairline);
+    --o5-border: #2c2f38;
+    --o5-border-strong: #3a3f4b;
 
-    --u5-ink: #f2f3f5;
-    --u5-ink-2: #989ea8;
-    --u5-ink-3: #767c87;
-    --u5-offline: #5a6170;
+    --o5-ink: #f2f3f5;
+    --o5-ink-2: #989ea8;
+    --o5-ink-3: #767c87;
+    --o5-offline: #5a6170;
 
-    --u5-blue: #3b8bff;
-    --u5-blue-hover: #4f99ff;
-    --u5-blue-soft: rgba(59, 139, 255, 0.16);
-    --u5-ok: #22c55e;
-    --u5-ok-soft: rgba(34, 197, 94, 0.14);
-    --u5-warn: #f59e0b;
-    --u5-warn-soft: rgba(245, 158, 11, 0.15);
-    --u5-bad: #f43f5e;
-    --u5-bad-hover: #fb5673;
-    --u5-bad-soft: rgba(244, 63, 94, 0.15);
-    --u5-purple: #a78bfa;
-    --u5-purple-soft: rgba(167, 139, 250, 0.14);
-    --u5-cyan: #22d3ee;
-    --u5-cyan-soft: rgba(34, 211, 238, 0.14);
+    --o5-blue: #3b8bff;
+    --o5-blue-hover: #4f99ff;
+    --o5-blue-soft: rgba(59, 139, 255, 0.16);
+    --o5-ok: #22c55e;
+    --o5-ok-soft: rgba(34, 197, 94, 0.14);
+    --o5-warn: #f59e0b;
+    --o5-warn-soft: rgba(245, 158, 11, 0.15);
+    --o5-bad: #f43f5e;
+    --o5-bad-hover: #fb5673;
+    --o5-bad-soft: rgba(244, 63, 94, 0.15);
+    --o5-purple: #a78bfa;
+    --o5-purple-soft: rgba(167, 139, 250, 0.14);
+    --o5-cyan: #22d3ee;
+    --o5-cyan-soft: rgba(34, 211, 238, 0.14);
 
     --rate-up: #3b8bff;
     --rate-down: #22c55e;
-    --u5-port-25g: #3b8bff;
-    --u5-port-1g: #22c55e;
+    --o5-port-25g: #3b8bff;
+    --o5-port-1g: #22c55e;
 
-    --u5-backdrop: rgba(0, 0, 0, 0.56);
-    --u5-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --o5-backdrop: rgba(0, 0, 0, 0.56);
+    --o5-shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.24);
   }
 
   :root,
   .light,
   .dark {
-    --background: var(--u5-canvas);
-    --foreground: var(--u5-ink);
-    --card: var(--u5-surface);
-    --card-foreground: var(--u5-ink);
-    --popover: var(--u5-surface);
-    --popover-foreground: var(--u5-ink);
-    --primary: var(--u5-blue);
+    --background: var(--o5-canvas);
+    --foreground: var(--o5-ink);
+    --card: var(--o5-surface);
+    --card-foreground: var(--o5-ink);
+    --popover: var(--o5-surface);
+    --popover-foreground: var(--o5-ink);
+    --primary: var(--o5-blue);
     --primary-foreground: #ffffff;
-    --secondary: var(--u5-subtle);
-    --secondary-foreground: var(--u5-ink);
-    --muted: var(--u5-subtle);
-    --muted-foreground: var(--u5-ink-3);
-    --accent: var(--u5-hover);
-    --accent-foreground: var(--u5-ink);
-    --destructive: var(--u5-bad);
-    --border: var(--u5-border);
-    --input: var(--u5-border);
-    --ring: var(--u5-blue);
+    --secondary: var(--o5-subtle);
+    --secondary-foreground: var(--o5-ink);
+    --muted: var(--o5-subtle);
+    --muted-foreground: var(--o5-ink-3);
+    --accent: var(--o5-hover);
+    --accent-foreground: var(--o5-ink);
+    --destructive: var(--o5-bad);
+    --border: var(--o5-border);
+    --input: var(--o5-border);
+    --ring: var(--o5-blue);
     --radius: 0.5rem;
-    --chart-1: var(--u5-blue);
-    --chart-2: var(--u5-ok);
-    --chart-3: var(--u5-warn);
-    --chart-4: var(--u5-purple);
-    --chart-5: var(--u5-cyan);
-    --sidebar: var(--u5-surface);
-    --sidebar-foreground: var(--u5-ink);
-    --sidebar-primary: var(--u5-blue);
+    --chart-1: var(--o5-blue);
+    --chart-2: var(--o5-ok);
+    --chart-3: var(--o5-warn);
+    --chart-4: var(--o5-purple);
+    --chart-5: var(--o5-cyan);
+    --sidebar: var(--o5-surface);
+    --sidebar-foreground: var(--o5-ink);
+    --sidebar-primary: var(--o5-blue);
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: var(--u5-selected);
-    --sidebar-accent-foreground: var(--u5-blue);
-    --sidebar-border: var(--u5-hairline);
-    --sidebar-ring: var(--u5-blue);
+    --sidebar-accent: var(--o5-selected);
+    --sidebar-accent-foreground: var(--o5-blue);
+    --sidebar-border: var(--o5-hairline);
+    --sidebar-ring: var(--o5-blue);
   }
 }
 
@@ -199,33 +199,33 @@
   --color-sidebar-ring: var(--sidebar-ring);
 
   /* OPNOS / HomeLab OS extended tokens */
-  --color-canvas: var(--u5-canvas);
-  --color-m-bg: var(--u5-m-bg);
-  --color-surface: var(--u5-surface);
-  --color-subtle: var(--u5-subtle);
-  --color-pill-track: var(--u5-pill-track);
-  --color-hover: var(--u5-hover);
-  --color-selected: var(--u5-selected);
-  --color-hairline: var(--u5-hairline);
-  --color-border-strong: var(--u5-border-strong);
-  --color-ink: var(--u5-ink);
-  --color-ink-2: var(--u5-ink-2);
-  --color-ink-3: var(--u5-ink-3);
-  --color-offline: var(--u5-offline);
-  --color-blue: var(--u5-blue);
-  --color-blue-hover: var(--u5-blue-hover);
-  --color-blue-soft: var(--u5-blue-soft);
-  --color-ok: var(--u5-ok);
-  --color-ok-soft: var(--u5-ok-soft);
-  --color-warn: var(--u5-warn);
-  --color-warn-soft: var(--u5-warn-soft);
-  --color-bad: var(--u5-bad);
-  --color-bad-hover: var(--u5-bad-hover);
-  --color-bad-soft: var(--u5-bad-soft);
-  --color-purple: var(--u5-purple);
-  --color-purple-soft: var(--u5-purple-soft);
-  --color-cyan: var(--u5-cyan);
-  --color-cyan-soft: var(--u5-cyan-soft);
+  --color-canvas: var(--o5-canvas);
+  --color-m-bg: var(--o5-m-bg);
+  --color-surface: var(--o5-surface);
+  --color-subtle: var(--o5-subtle);
+  --color-pill-track: var(--o5-pill-track);
+  --color-hover: var(--o5-hover);
+  --color-selected: var(--o5-selected);
+  --color-hairline: var(--o5-hairline);
+  --color-border-strong: var(--o5-border-strong);
+  --color-ink: var(--o5-ink);
+  --color-ink-2: var(--o5-ink-2);
+  --color-ink-3: var(--o5-ink-3);
+  --color-offline: var(--o5-offline);
+  --color-blue: var(--o5-blue);
+  --color-blue-hover: var(--o5-blue-hover);
+  --color-blue-soft: var(--o5-blue-soft);
+  --color-ok: var(--o5-ok);
+  --color-ok-soft: var(--o5-ok-soft);
+  --color-warn: var(--o5-warn);
+  --color-warn-soft: var(--o5-warn-soft);
+  --color-bad: var(--o5-bad);
+  --color-bad-hover: var(--o5-bad-hover);
+  --color-bad-soft: var(--o5-bad-soft);
+  --color-purple: var(--o5-purple);
+  --color-purple-soft: var(--o5-purple-soft);
+  --color-cyan: var(--o5-cyan);
+  --color-cyan-soft: var(--o5-cyan-soft);
   --color-rate-up: var(--rate-up);
   --color-rate-down: var(--rate-down);
 
@@ -238,7 +238,7 @@
 }
 
 @theme {
-  --animate-status-halo: status-halo 2.2s var(--u5-ease) infinite;
+  --animate-status-halo: status-halo 2.2s var(--o5-ease) infinite;
   --animate-cord-out: cord-out 1.4s linear infinite;
   --animate-cord-in: cord-in 1.4s linear infinite;
 

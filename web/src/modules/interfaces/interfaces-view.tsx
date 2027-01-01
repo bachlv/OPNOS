@@ -355,7 +355,7 @@ export function InterfacesView({
       </section>
 
       {/* Mobile Grouped Card */}
-      <Card className="gap-0 divide-y divide-hairline rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-0 ring-0 md:hidden">
+      <Card className="gap-0 divide-y divide-hairline rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-0 ring-0 md:hidden">
         {interfaces.map((iface) => {
           const selected = iface.iface === activeIface;
           return (

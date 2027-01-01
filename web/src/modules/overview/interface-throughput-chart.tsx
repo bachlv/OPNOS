@@ -352,17 +352,17 @@ export const InterfaceThroughputChart = memo(function InterfaceThroughputChart({
           </defs>
           {RATE_TICKS.filter((tick) => tick !== 0).map((tick) => (
             <line key={tick} x1={plotX(0)} x2={plotX(1)} y1={plotY(tick)} y2={plotY(tick)}
-              stroke="var(--u5-hairline)" vectorEffect="non-scaling-stroke" />
+              stroke="var(--o5-hairline)" vectorEffect="non-scaling-stroke" />
           ))}
           {TIME_TICKS.map((offset) => (
             <line key={offset} x1={plotX(offset)} x2={plotX(offset)} y1={plotY(1)} y2={plotY(-1)}
-              stroke="var(--u5-hairline)" strokeDasharray={offset % 1 === 0 ? undefined : "2 4"} vectorEffect="non-scaling-stroke" />
+              stroke="var(--o5-hairline)" strokeDasharray={offset % 1 === 0 ? undefined : "2 4"} vectorEffect="non-scaling-stroke" />
           ))}
           {plot.traces.map(({ gradientId, area }) => (
             <path key={gradientId} d={area} fill={`url(#${gradientId})`} />
           ))}
           <line x1={plotX(0)} x2={plotX(1)} y1={HALF_HEIGHT} y2={HALF_HEIGHT}
-            stroke="var(--u5-border-strong)" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
+            stroke="var(--o5-border-strong)" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
           {plot.traces.map(({ gradientId, id, direction, color, line, peak }) => (
             <path key={gradientId} data-interface={id} data-direction={direction} stroke={color} d={line}
               opacity={peak === 0 ? 0 : 1} strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />

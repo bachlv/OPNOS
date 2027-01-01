@@ -37,7 +37,7 @@ const ClientTile = memo(function ClientTile({
       className="group flex min-w-0 cursor-pointer flex-col items-center gap-1 rounded-md px-1 py-1 text-center hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
       title={`${hostname ?? mac} (${iface_label} · ${ipv4 ?? mac})`}
     >
-      <div className="flex size-11 max-w-full items-center justify-center rounded-[var(--u5-r-ctrl)] bg-subtle p-1.5 transition-transform group-hover:scale-105 motion-reduce:transition-none">
+      <div className="flex size-11 max-w-full items-center justify-center rounded-[var(--o5-r-ctrl)] bg-subtle p-1.5 transition-transform group-hover:scale-105 motion-reduce:transition-none">
         <HardwareGlyph kind={inferDeviceKind({ hostname, vendor, iface_label })} size="sm" dim={!online} />
       </div>
       <span className="max-w-full text-[12px] text-ink [overflow-wrap:anywhere]">{displayName}</span>

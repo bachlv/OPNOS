@@ -36,7 +36,7 @@ function readPalette(dark: boolean) {
     css.getPropertyValue(name).trim() || fallback;
   return {
     dark,
-    tube: color("--u5-blue", dark ? "#3b8bff" : "#006fff"),
+    tube: color("--o5-blue", dark ? "#3b8bff" : "#006fff"),
     up: color("--rate-up", dark ? "#3b8bff" : "#006fff"),
     down: color("--rate-down", dark ? "#22c55e" : "#16a34a"),
     haloAlpha: dark ? 0.08 : 0.055,

@@ -34,13 +34,13 @@ export function SegmentedControl<T extends string>({
     >
       <TabsList
         aria-label={ariaLabel}
-        className="h-[var(--u5-ctrl-h)] w-full items-center gap-0.5 rounded-[var(--u5-r-ctrl)] border border-[var(--u5-ctrl-line)] bg-pill-track p-0.5 group-data-horizontal/tabs:h-[var(--u5-ctrl-h)]"
+        className="h-[var(--o5-ctrl-h)] w-full items-center gap-0.5 rounded-[var(--o5-r-ctrl)] border border-[var(--o5-ctrl-line)] bg-pill-track p-0.5 group-data-horizontal/tabs:h-[var(--o5-ctrl-h)]"
       >
         {options.map((opt) => (
           <TabsTrigger
             key={opt.id}
             value={opt.id}
-            className="h-full flex-1 rounded-[var(--u5-r-seg-thumb)] border-0 px-2.5 py-0 text-[12px] font-medium text-ink-2 shadow-none transition-all hover:text-ink data-active:bg-surface data-active:text-ink data-active:shadow-[var(--u5-shadow-seg)] dark:text-ink-2 dark:hover:text-ink dark:data-active:border-transparent dark:data-active:bg-surface dark:data-active:text-ink"
+            className="h-full flex-1 rounded-[var(--o5-r-seg-thumb)] border-0 px-2.5 py-0 text-[12px] font-medium text-ink-2 shadow-none transition-all hover:text-ink data-active:bg-surface data-active:text-ink data-active:shadow-[var(--o5-shadow-seg)] dark:text-ink-2 dark:hover:text-ink dark:data-active:border-transparent dark:data-active:bg-surface dark:data-active:text-ink"
           >
             <span>{opt.label}</span>
             {opt.count !== undefined && (

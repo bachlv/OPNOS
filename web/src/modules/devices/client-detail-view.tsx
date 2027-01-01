@@ -185,7 +185,7 @@ export function ClientDetailView({
 
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 items-center gap-3.5">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-[var(--u5-r-panel)] bg-subtle">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-[var(--o5-r-panel)] bg-subtle">
               <HardwareGlyph
                 kind={inferDeviceKind(device)}
                 size="md"
@@ -250,7 +250,7 @@ export function ClientDetailView({
         </div>
 
         {/* Mobile Compact Stats Strip */}
-        <Card className="grid grid-cols-3 gap-0 divide-x divide-hairline rounded-[var(--u5-r-panel)] border border-hairline bg-surface py-2.5 text-center ring-0 lg:hidden">
+        <Card className="grid grid-cols-3 gap-0 divide-x divide-hairline rounded-[var(--o5-r-panel)] border border-hairline bg-surface py-2.5 text-center ring-0 lg:hidden">
           <div className="px-2">
             <div className="text-[11px] text-ink-3">Live</div>
             <div className="mt-0.5 flex flex-col text-[11px] leading-[1.3] font-medium tabular-nums">
@@ -335,7 +335,7 @@ export function ClientDetailView({
       ) : (
         <>
           {/* Client Throughput Chart Card */}
-          <Card className="gap-0 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0">
+          <Card className="gap-0 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0">
             <div className="mb-3 flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="text-[14px] font-semibold text-ink">
@@ -387,7 +387,7 @@ export function ClientDetailView({
           {/* Client Details Grid */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Identity & Network */}
-            <Card className="flex flex-col gap-0 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:col-span-7">
+            <Card className="flex flex-col gap-0 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:col-span-7">
               <h2 className="mb-2 text-[14px] font-semibold text-ink">
                 Client Details
               </h2>
@@ -445,7 +445,7 @@ export function ClientDetailView({
             </Card>
 
             {/* IPv4 & IPv6 Addresses */}
-            <Card className="flex flex-col gap-4 rounded-[var(--u5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:col-span-5">
+            <Card className="flex flex-col gap-4 rounded-[var(--o5-r-panel)] border border-hairline bg-surface p-4 ring-0 lg:col-span-5">
               <div>
                 <h2 className="mb-2 text-[14px] font-semibold text-ink">
                   IPv4 Addresses ({device.ipv4s.length})

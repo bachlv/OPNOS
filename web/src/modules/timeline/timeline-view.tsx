@@ -133,7 +133,7 @@ function DayScale({ day, activeId, onJump }: {
           return (
             <div key={hour} className="flex min-h-0 flex-1">
               <span aria-hidden="true" className={cn("w-[46px] translate-y-1/2 self-end text-right text-[10px] leading-none text-ink-3 tabular-nums", hour / 24 > max && "opacity-50")}>{pad(hour)}:00</span>
-              <span aria-hidden="true" className="ml-1.5 w-3.5 [background:linear-gradient(var(--u5-ink-3),var(--u5-ink-3))_left_bottom/14px_1px_no-repeat,repeating-linear-gradient(to_top,var(--border)_0_1px,transparent_1px_calc(100%/6))_right/7px_100%_no-repeat] opacity-70" />
+              <span aria-hidden="true" className="ml-1.5 w-3.5 [background:linear-gradient(var(--o5-ink-3),var(--o5-ink-3))_left_bottom/14px_1px_no-repeat,repeating-linear-gradient(to_top,var(--border)_0_1px,transparent_1px_calc(100%/6))_right/7px_100%_no-repeat] opacity-70" />
               <div className="flex min-w-0 items-center gap-1 pl-3 lg:pl-4">
                 {[...groups].map(([kind, rows]) => {
                   const label = kind === "online" ? "Online" : "Offline";
@@ -183,7 +183,7 @@ function EventRow({ row, device, open, active, toggle, onOpenActivity, onSelectD
         <span className="flex min-w-0 items-center gap-(--timeline-subject-gap)">
           <span className="relative w-(--timeline-glyph-width) flex h-7 shrink-0 items-center justify-center">
             {device ? <HardwareGlyph kind={inferDeviceKind(device)} size="sm" /> : <Power className={cn("size-7 rounded-full p-1.5", tone[category])} />}
-            {device && <Power className={cn("absolute -right-1 -bottom-[3px] size-4 rounded-full p-0.5 shadow-[0_0_0_2px_var(--u5-surface)]", tone[category])} />}
+            {device && <Power className={cn("absolute -right-1 -bottom-[3px] size-4 rounded-full p-0.5 shadow-[0_0_0_2px_var(--o5-surface)]", tone[category])} />}
           </span>
           <span className="min-w-0">
             <span className="block truncate font-medium text-ink">{subject}</span>
