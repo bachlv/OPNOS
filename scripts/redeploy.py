@@ -225,9 +225,15 @@ class AgentRelease:
 
     def run(self, action):
         wrapper = (SCRIPTS / "redeploy-agent.sh").read_text()
-        command = shlex.join(["sh", "-c", wrapper, "opnos-redeploy-agent", action, self.binary, self.service, self.release, sha(self.payload)])
+        args = shlex.join([action, self.binary, self.service, self.release, sha(self.payload)])
+        if action == "stage":
+            payload = base64.encodebytes(self.payload).decode()
+            wrapper = wrapper.replace(
+                'base64 -d > "$candidate"',
+                'base64 -d > "$candidate" <<\'OPNOS_AGENT_ARCHIVE\'\n' + payload + "OPNOS_AGENT_ARCHIVE",
+            )
         result = subprocess.run(
-            [*self.ssh, command], input=base64.encodebytes(self.payload) if action == "stage" else b"",
+            [*self.ssh, "/bin/sh -s"], input=f"set -- {args}\n{wrapper}".encode(),
             capture_output=True, timeout=90,
         )
         if result.returncode != 0:
