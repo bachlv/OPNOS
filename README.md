@@ -26,7 +26,7 @@ OPNsense stays fast because the agent never shells out on its 1-second hot path,
 ```text
 OPNsense (FreeBSD amd64)                                      Server (Linux x86_64 / Docker)
 ┌──────────────────────────────────────────┐                  ┌────────────────────────────────────────────┐
-│ opnos-agent (static Rust binary)      │   WebSocket +    │ opnos-server (Axum + SQLite WAL + SPA)  │
+│ opnos-agent (native FreeBSD binary)   │   WebSocket +    │ opnos-server (Axum + SQLite WAL + SPA)  │
 │ • sysctl / getifaddrs (zero-fork 1s)     │ ──Noise_IK E2E─▶ │ • 3,600-sample 1s in-memory ring buffer    │
 │ • dpinger Unix sockets + TCP WAN probes  │  (X25519/ChaCha) │ • Batched SQLite rollups (7d retain)       │
 │ • dnsmasq + arp + ndp + OUI + PF + DNS   │                  │ • /ws/live fan-out + REST API + React UI   │
@@ -79,7 +79,7 @@ If serving the built UI directly on `http://localhost:8090`, set `WEB_ORIGIN=htt
 
 ### 2. Build Release Binaries
 
-Cross-compile both static release binaries + production UI from macOS (or Linux) with [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild):
+Build the static Linux server, native FreeBSD agent, and production UI from macOS (or Linux) with [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild):
 
 ```sh
 rustup target add x86_64-unknown-linux-musl x86_64-unknown-freebsd
