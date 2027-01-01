@@ -6,6 +6,7 @@ import {
   Home,
   Laptop,
   Lock,
+  LogOut,
   Network,
   Pause,
   Play,
@@ -72,6 +73,7 @@ interface AppShellProps {
   onTogglePaused: () => void;
   dark: boolean;
   onToggleTheme: () => void;
+  onSignOut: () => Promise<void>;
   fullBleed?: boolean;
   children: ReactNode;
 }
@@ -90,13 +92,27 @@ export function AppShell({
   onTogglePaused,
   dark,
   onToggleTheme,
+  onSignOut,
   fullBleed = false,
   children,
 }: AppShellProps) {
   const mainRef = useRef<HTMLElement>(null);
   const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
   const pendingAgents = transport?.pending_agents ?? [];
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setSignOutFailed(false);
+    try {
+      await onSignOut();
+    } catch {
+      setSignOutFailed(true);
+      setSigningOut(false);
+    }
+  };
 
   const handleAdopt = async (pubkey: string, hostname?: string) => {
     setAdoptingKey(pubkey);
@@ -228,8 +244,23 @@ export function AppShell({
               {dark ? "Switch to light theme" : "Switch to dark theme"}
             </TooltipContent>
           </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger render={
+              <Button type="button" variant="ghost" size="icon-lg" onClick={handleSignOut} aria-label="Sign out" disabled={signingOut} className="size-8" />
+            }>
+              <LogOut />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Sign out</TooltipContent>
+          </Tooltip>
         </div>
       </header>
+
+      {signOutFailed && (
+        <p role="alert" className="bg-bad-soft px-4 py-1 text-center text-xs text-bad">
+          Could not sign out. Try again.
+        </p>
+      )}
 
       {/* Paused / Disconnected Thin Banners */}
       {paused && (

@@ -1,3 +1,4 @@
+mod auth;
 mod configuration;
 mod presence;
 mod retention;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, type NavSection } from "./AppShell";
+import { AdministratorSignIn, getAdministratorSession, type AdministratorSession } from "@/features/auth/AdministratorSignIn";
 import { ClientDetailView } from "@/features/devices/ClientDetailView";
 import { ClientsView } from "@/features/devices/ClientsView";
 import { GatewaysView } from "@/features/gateways/GatewaysView";
@@ -35,11 +36,7 @@ export function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(getInitialThemePref);
   const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
   const dark = themePref === "system" ? systemDark : themePref === "dark";
-  const { route, navigate } = useRouter();
-  const [overviewIface, setOverviewIface] = useState<string>("pppoe0");
-  const [throughputIfaces, setThroughputIfaces] = useState<string[] | null>(null);
-
-  const telemetry = useTelemetry();
+  const [status, setStatus] = useState<AdministratorSession | "loading" | "unavailable">("loading");
 
   useEffect(() => {
     const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -64,6 +61,57 @@ export function App() {
       // ignore storage errors
     }
   }, [dark, themePref]);
+
+  const checkSession = useCallback(async (signal?: AbortSignal) => {
+    const session = await getAdministratorSession(signal);
+    if (!signal?.aborted) setStatus(session);
+    return session;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void checkSession(controller.signal).catch(() => {
+      if (!controller.signal.aborted) setStatus("unavailable");
+    });
+    return () => controller.abort();
+  }, [checkSession]);
+
+  const onConnectionLost = useCallback((signal: AbortSignal) => {
+    void checkSession(signal).catch(() => {});
+  }, [checkSession]);
+
+  const onSignOut = useCallback(async () => {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) throw new Error("Sign-out failed.");
+    setStatus("signed_out");
+  }, []);
+
+  if (status !== "authenticated") {
+    return <AdministratorSignIn status={status} onCheckSession={checkSession} />;
+  }
+
+  return (
+    <Console
+      dark={dark}
+      themePref={themePref}
+      onThemePrefChange={setThemePref}
+      onConnectionLost={onConnectionLost}
+      onSignOut={onSignOut}
+    />
+  );
+}
+
+function Console({ dark, themePref, onThemePrefChange, onConnectionLost, onSignOut }: {
+  dark: boolean;
+  themePref: ThemePreference;
+  onThemePrefChange: (theme: ThemePreference) => void;
+  onConnectionLost: (signal: AbortSignal) => void;
+  onSignOut: () => Promise<void>;
+}) {
+  const { route, navigate } = useRouter();
+  const [overviewIface, setOverviewIface] = useState<string>("pppoe0");
+  const [throughputIfaces, setThroughputIfaces] = useState<string[] | null>(null);
+  const telemetry = useTelemetry(onConnectionLost);
 
   const interfaces = telemetry.latestTick?.interfaces ?? [];
   const gateways = telemetry.latestTick?.gateways ?? [];
@@ -209,7 +257,8 @@ export function App() {
         paused={telemetry.paused}
         onTogglePaused={telemetry.togglePaused}
         dark={dark}
-        onToggleTheme={() => setThemePref(dark ? "light" : "dark")}
+        onToggleTheme={() => onThemePrefChange(dark ? "light" : "dark")}
+        onSignOut={onSignOut}
         fullBleed={
           route.section === "overview" ||
           route.section === "topology" ||
@@ -319,7 +368,7 @@ export function App() {
             paused={telemetry.paused}
             onTogglePaused={telemetry.togglePaused}
             themePref={themePref}
-            onChangeThemePref={setThemePref}
+            onChangeThemePref={onThemePrefChange}
             onAdoptAgent={telemetry.adoptAgent}
             onDismissPendingAgent={telemetry.dismissPendingAgent}
             onRevokeAgent={telemetry.revokeAgent}

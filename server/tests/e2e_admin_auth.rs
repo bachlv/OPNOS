@@ -1,0 +1,208 @@
+mod common;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use opnsense_server::db::Database;
+use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
+use tokio::net::TcpListener;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+use tower::ServiceExt;
+
+use common::{admin_cookie, log_in, log_out, operator_request, EMAIL, ORIGIN, PASSWORD};
+
+async fn request_status(app: &Router, request: Request<Body>) -> StatusCode {
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    response.status()
+}
+
+async fn session_status(app: &Router, session: Option<&str>) -> String {
+    let mut request = Request::get("/api/auth/session");
+    if let Some(cookie) = session {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn first_setup_login_and_session_enforcement() {
+    let base = std::env::temp_dir().join(format!("opnsense_e2e_admin_{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let config = ServerConfig {
+        listen_addr: "127.0.0.1:0".into(),
+        db_path: base.join("opnsense.db").to_str().unwrap().into(),
+        agent_token: String::new(),
+        server_key_path: None,
+        allowed_agent_pubkeys: vec![],
+        web_dir: "./web/dist".into(),
+        web_origin: ORIGIN.into(),
+        db_flush_interval_secs: 300,
+    };
+    let app = build_router(create_state(&config).unwrap(), &config).unwrap();
+    let listener = TcpListener::bind(&config.listen_addr).await.unwrap();
+    let live_url = format!("ws://{}/ws/live", listener.local_addr().unwrap());
+    let server = tokio::spawn({
+        let app = app.clone();
+        async move { axum::serve(listener, app).await.unwrap() }
+    });
+
+    assert_eq!(session_status(&app, None).await, "setup_required");
+    assert_eq!(
+        log_in(&app, EMAIL, PASSWORD, ORIGIN).await.status(),
+        StatusCode::CONFLICT
+    );
+    let ready = app
+        .clone()
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ready.status(), StatusCode::OK);
+    assert!(ready
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .is_empty());
+
+    for (method, path) in [
+        (Method::GET, "/api/healthz"),
+        (Method::GET, "/api/status"),
+        (Method::GET, "/api/transport"),
+        (Method::GET, "/api/history"),
+        (Method::GET, "/api/devices"),
+        (Method::GET, "/api/devices/00:00:5e:00:53:01/history"),
+        (Method::GET, "/api/devices/00:00:5e:00:53:01/flows"),
+        (Method::GET, "/api/devices/00:00:5e:00:53:01/dns"),
+        (Method::GET, "/api/timeline/presence"),
+        (Method::GET, "/api/flows"),
+        (Method::GET, "/api/topology"),
+        (Method::POST, "/api/agents/adopt"),
+        (Method::POST, "/api/agents/revoke"),
+        (Method::POST, "/api/agents/dismiss-pending"),
+        (Method::GET, "/api/aps"),
+        (Method::POST, "/api/aps"),
+        (Method::POST, "/api/aps/test"),
+        (Method::PUT, "/api/aps/1"),
+        (Method::DELETE, "/api/aps/1"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-forwarded-user", EMAIL)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            request_status(&app, request).await,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
+    assert!(
+        matches!(connect_async(&live_url).await, Err(Error::Http(response)) if response.status() == StatusCode::UNAUTHORIZED)
+    );
+
+    let owner_db = Database::open(&config.db_path).unwrap();
+    assert!(setup_administrator(&owner_db, EMAIL, "test-token").is_err());
+    setup_administrator(&owner_db, "Admin@Example.com", PASSWORD).unwrap();
+    assert!(setup_administrator(&owner_db, "other@example.com", PASSWORD).is_err());
+    let persisted = rusqlite::Connection::open(&config.db_path).unwrap();
+    let (email, hash): (String, String) = persisted
+        .query_row(
+            "SELECT email, password_hash FROM administrator",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(email, EMAIL);
+    assert!(hash.starts_with("$argon2id$v=19$"));
+    assert_eq!(session_status(&app, None).await, "signed_out");
+    assert_eq!(
+        log_in(&app, EMAIL, PASSWORD, "https://example.com")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    for _ in 0..5 {
+        let denied = log_in(&app, EMAIL, "wrong-test-password", ORIGIN).await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert!(!denied.headers().contains_key(header::SET_COOKIE));
+    }
+    assert_eq!(
+        log_in(&app, EMAIL, PASSWORD, ORIGIN).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    let restarted = build_router(create_state(&config).unwrap(), &config).unwrap();
+    let login = log_in(&restarted, EMAIL, PASSWORD, ORIGIN).await;
+    assert_eq!(login.status(), StatusCode::NO_CONTENT);
+    let cookie_header = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let cookie = cookie::Cookie::parse(cookie_header).unwrap();
+    assert_eq!(cookie.name(), "__Host-opnos_session");
+    assert_eq!(cookie.secure(), Some(true));
+    assert_eq!(cookie.http_only(), Some(true));
+    assert_eq!(cookie.path(), Some("/"));
+    assert_eq!(cookie.same_site(), Some(cookie::SameSite::Strict));
+    assert_eq!(cookie.domain(), None);
+    assert_eq!(cookie.max_age(), Some(cookie::time::Duration::hours(8)));
+    let session = cookie_header.split(';').next().unwrap();
+    assert_eq!(session_status(&app, Some(session)).await, "authenticated");
+
+    let status = operator_request(session)
+        .uri("/api/status")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(request_status(&app, status).await, StatusCode::OK);
+    let untrusted_origin = Request::post("/api/aps/test")
+        .header(header::COOKIE, session)
+        .header(header::ORIGIN, "https://example.com")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        request_status(&app, untrusted_origin).await,
+        StatusCode::FORBIDDEN
+    );
+    let mut foreign_upgrade = live_url.into_client_request().unwrap();
+    foreign_upgrade
+        .headers_mut()
+        .insert(header::COOKIE, session.parse().unwrap());
+    foreign_upgrade
+        .headers_mut()
+        .insert(header::ORIGIN, "https://example.com".parse().unwrap());
+    assert!(
+        matches!(connect_async(foreign_upgrade).await, Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN)
+    );
+
+    let logout = log_out(&restarted, session).await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    let expired_cookie =
+        cookie::Cookie::parse(logout.headers()[header::SET_COOKIE].to_str().unwrap()).unwrap();
+    assert_eq!(expired_cookie.max_age(), Some(cookie::time::Duration::ZERO));
+    assert_eq!(session_status(&app, Some(session)).await, "signed_out");
+    let replay = operator_request(session)
+        .uri("/api/status")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(request_status(&app, replay).await, StatusCode::UNAUTHORIZED);
+
+    let session = admin_cookie(&restarted).await;
+    persisted
+        .execute("UPDATE admin_sessions SET expires_at_ms = 0", [])
+        .unwrap();
+    assert_eq!(session_status(&app, Some(&session)).await, "signed_out");
+
+    server.abort();
+    std::fs::remove_dir_all(base).unwrap();
+}

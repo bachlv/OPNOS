@@ -204,7 +204,7 @@ function appendLivePoint(prev: HistoryPoint[], pt: HistoryPoint): HistoryPoint[]
   return [...trimmed, pt];
 }
 
-export function useTelemetry(): TelemetryState {
+export function useTelemetry(onConnectionLost: (signal: AbortSignal) => void): TelemetryState {
   const [wsConnected, setWsConnected] = useState(false);
   const [agentConnected, setAgentConnected] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -558,6 +558,7 @@ export function useTelemetry(): TelemetryState {
 
   // Persistent /ws/live connection with automatic reconnect
   useEffect(() => {
+    const controller = new AbortController();
     let closed = false;
     let ws: WebSocket | null = null;
     let retryTimer: number | null = null;
@@ -718,8 +719,9 @@ export function useTelemetry(): TelemetryState {
       };
 
       ws.onclose = () => {
-        setWsConnected(false);
         if (!closed) {
+          setWsConnected(false);
+          onConnectionLost(controller.signal);
           retryTimer = window.setTimeout(connect, backoffMs);
           backoffMs = Math.min(backoffMs * 2, 15_000);
         }
@@ -735,10 +737,11 @@ export function useTelemetry(): TelemetryState {
 
     return () => {
       closed = true;
+      controller.abort();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [fetchHistory]);
+  }, [fetchHistory, onConnectionLost]);
 
   const resolvedHistory =
     range === "2m" ? liveHistory : (rangeCache[range] ?? displayedHistory);

@@ -1,5 +1,6 @@
 mod agent_session;
 mod api;
+mod auth;
 pub mod db;
 mod presence;
 pub mod state;
@@ -7,14 +8,14 @@ pub mod state;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{middleware, Router};
 use opnsense_shared::noise::{StaticKeypair, NOISE_PATTERN};
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::info;
 
 use crate::db::Database;
 use crate::state::AppState;
+pub use auth::setup_administrator;
 
 pub const DEFAULT_DB_FLUSH_INTERVAL_SECS: u64 = 300;
 
@@ -30,6 +31,7 @@ pub struct ServerConfig {
     /// Optional comma-separated list of pre-authorized agent X25519 pubkeys (Base64).
     pub allowed_agent_pubkeys: Vec<String>,
     pub web_dir: String,
+    pub web_origin: String,
     pub db_flush_interval_secs: u64,
 }
 
@@ -58,6 +60,8 @@ impl ServerConfig {
             server_key_path,
             allowed_agent_pubkeys,
             web_dir: std::env::var("WEB_DIR").unwrap_or_else(|_| "./web/dist".to_string()),
+            web_origin: std::env::var("WEB_ORIGIN")
+                .unwrap_or_else(|_| "http://localhost:8090".to_string()),
             db_flush_interval_secs,
         }
     }
@@ -85,15 +89,23 @@ pub fn parse_csv_keys(raw: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn build_router(state: Arc<AppState>, web_dir: &str) -> Router {
-    let api = api::routes()
+pub fn build_router(state: Arc<AppState>, config: &ServerConfig) -> Result<Router, String> {
+    let auth = auth::WebAuth::new(state.db.clone(), &config.web_origin)?;
+    let operator = api::operator_routes()
+        .route_layer(middleware::from_fn_with_state(
+            auth.clone(),
+            auth::require_session,
+        ))
+        .merge(auth::routes(auth))
+        .layer(middleware::from_fn(auth::no_store));
+
+    let index_html = PathBuf::from(&config.web_dir).join("index.html");
+    let static_service = ServeDir::new(&config.web_dir).fallback(ServeFile::new(index_html));
+
+    Ok(operator
+        .merge(api::public_routes())
         .with_state(state)
-        .layer(CorsLayer::permissive());
-
-    let index_html = PathBuf::from(web_dir).join("index.html");
-    let static_service = ServeDir::new(web_dir).fallback(ServeFile::new(index_html));
-
-    api.fallback_service(static_service)
+        .fallback_service(static_service))
 }
 
 pub fn create_state(config: &ServerConfig) -> Result<Arc<AppState>, String> {

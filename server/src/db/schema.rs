@@ -72,6 +72,17 @@ impl Database {
                  adopted_at_ms INTEGER NOT NULL
              );
 
+             CREATE TABLE IF NOT EXISTS administrator (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 email TEXT NOT NULL,
+                 password_hash TEXT NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS admin_sessions (
+                 token_hash BLOB PRIMARY KEY NOT NULL,
+                 expires_at_ms INTEGER NOT NULL
+             );
+
              CREATE TABLE IF NOT EXISTS openwrt_aps (
                  id TEXT PRIMARY KEY,
                  name TEXT NOT NULL,

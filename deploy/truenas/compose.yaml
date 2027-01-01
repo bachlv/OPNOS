@@ -14,11 +14,12 @@ services:
       # Optional: comma-separated pre-authorized agent Base64 X25519 pubkeys (otherwise adopt via UI/API)
       # ALLOWED_AGENT_PUBKEYS: "replace-with-agent-x25519-pubkey-base64="
       WEB_DIR: "/app/web/dist"
+      WEB_ORIGIN: "https://opnsense-os.example.com"
       RUST_LOG: "info"
     volumes:
       - ./data:/data
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/healthz"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3

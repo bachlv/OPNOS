@@ -1,12 +1,12 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use opnsense_shared::noise::NOISE_PATTERN;
 use opnsense_shared::{
@@ -19,11 +19,17 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::agent_session::handle_agent_socket;
+use crate::auth::AdminSession;
 use crate::state::{now_unix_ms, AppState};
 
-pub(super) fn routes() -> Router<Arc<AppState>> {
+pub(super) fn public_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ws/agent", get(ws_agent_handler))
+        .route("/healthz", get(|| async { StatusCode::OK }))
+}
+
+pub(super) fn operator_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route("/ws/live", get(ws_live_handler))
         .route("/api/healthz", get(healthz_handler))
         .route("/api/status", get(status_handler))
@@ -71,55 +77,73 @@ async fn ws_agent_handler(
 
 async fn ws_live_handler(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<AdminSession>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_live_socket(state, socket))
+    ws.on_upgrade(move |socket| handle_live_socket(state, session, socket))
 }
 
-async fn handle_live_socket(state: Arc<AppState>, socket: WebSocket) {
+async fn handle_live_socket(state: Arc<AppState>, session: AdminSession, socket: WebSocket) {
     let (mut tx, mut rx) = socket.split();
     let mut sub = state.live_tx.subscribe();
+    let mut session_changes = session.changes();
+    let expiry = tokio::time::sleep(session.remaining());
+    tokio::pin!(expiry);
+    let recheck_period = std::time::Duration::from_secs(30);
+    let mut recheck =
+        tokio::time::interval_at(tokio::time::Instant::now() + recheck_period, recheck_period);
 
     let snapshot = state.snapshot_frame().await;
-    if let Ok(json) = serde_json::to_string(&snapshot) {
-        if tx.send(Message::Text(json)).await.is_err() {
-            return;
+    if session.is_valid() {
+        if let Ok(json) = serde_json::to_string(&snapshot) {
+            if tx.send(Message::Text(json)).await.is_err() {
+                return;
+            }
         }
-    }
 
-    loop {
-        tokio::select! {
-            frame = sub.recv() => {
-                match frame {
-                    Ok(frame) => {
-                        if let Ok(json) = serde_json::to_string(&frame) {
-                            if tx.send(Message::Text(json)).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        continue;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut expiry => break,
+                _ = session_changes.changed() => {
+                    if !session.is_valid() {
                         break;
                     }
                 }
-            }
-            incoming = rx.next() => {
-                match incoming {
+                _ = recheck.tick() => {
+                    if !session.is_valid() {
+                        break;
+                    }
+                }
+                incoming = rx.next() => match incoming {
                     Some(Ok(Message::Ping(p))) => {
                         if tx.send(Message::Pong(p)).await.is_err() {
-                            break;
+                            return;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
                     _ => {}
-                }
+                },
+                frame = sub.recv() => match frame {
+                    Ok(frame) => {
+                        if let Ok(json) = serde_json::to_string(&frame) {
+                            if tx.send(Message::Text(json)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
             }
         }
     }
+    let _ = tx
+        .send(Message::Close(Some(CloseFrame {
+            code: 1008,
+            reason: "Administrator session ended".into(),
+        })))
+        .await;
 }
 
 async fn healthz_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {

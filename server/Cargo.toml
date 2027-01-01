@@ -10,14 +10,22 @@ path = "src/main.rs"
 [dependencies]
 opnsense-shared = { path = "../shared" }
 axum = { version = "0.7", features = ["ws"] }
+argon2 = "0.5"
+base64 = "0.22"
+cookie = "0.18"
+email_address = { version = "0.2", default-features = false, features = ["std"] }
+getrandom = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
-tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 futures-util = "0.3"
+rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 
 [dev-dependencies]
 opnsense-agent = { path = "../agent" }

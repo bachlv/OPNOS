@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use opnsense_server::{build_router, create_state, ServerConfig};
+use opnsense_server::db::Database;
+use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::info;
@@ -16,6 +17,22 @@ async fn main() {
         .init();
 
     let config = ServerConfig::from_env();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [admin, setup, email] if admin == "admin" && setup == "setup" => {
+            if let Err(error) = configure_administrator(&config, email) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            println!("Administrator account created.");
+            return;
+        }
+        _ => {
+            eprintln!("Usage: opnsense-server [admin setup EMAIL]");
+            std::process::exit(2);
+        }
+    }
     if !config.agent_token.is_empty() {
         tracing::warn!(
             "AGENT_TOKEN is deprecated and ignored under Noise_IK mode; authorize agents via UI/API adoption or ALLOWED_AGENT_PUBKEYS"
@@ -23,7 +40,7 @@ async fn main() {
     }
 
     let state = create_state(&config).expect("failed to initialize opnsense-server state");
-    let app = build_router(state.clone(), &config.web_dir);
+    let app = build_router(state.clone(), &config).expect("failed to configure console origin");
 
     let (flush_stop_tx, mut flush_stop_rx) = watch::channel(false);
     let flush_interval = Duration::from_secs(config.db_flush_interval_secs.max(1));
@@ -76,6 +93,22 @@ async fn main() {
         devices_synced = stats.devices_synced,
         "final SQLite flush complete; exiting"
     );
+}
+
+fn configure_administrator(config: &ServerConfig, email: &str) -> Result<(), String> {
+    if config.db_path == ":memory:" {
+        return Err("Set DB_PATH to the server's persistent SQLite database.".into());
+    }
+    let password = rpassword::prompt_password("Administrator password: ")
+        .map_err(|error| format!("Could not read password from the terminal: {error}"))?;
+    let confirmation = rpassword::prompt_password("Confirm administrator password: ")
+        .map_err(|error| format!("Could not read password confirmation: {error}"))?;
+    if password != confirmation {
+        return Err("Passwords do not match.".into());
+    }
+    let db = Database::open(&config.db_path)
+        .map_err(|error| format!("Could not open the administrator database: {error}"))?;
+    setup_administrator(&db, email, &password)
 }
 
 async fn shutdown_signal() {

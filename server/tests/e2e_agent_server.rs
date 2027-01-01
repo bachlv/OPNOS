@@ -1,12 +1,14 @@
+mod common;
+
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use opnsense_agent::config::{parse_kv_list, AgentConfig, DEFAULT_INTERFACE_MAP};
 use opnsense_agent::run_agent;
-use opnsense_server::{build_router, create_state, ServerConfig};
+use opnsense_server::{build_router, create_state, setup_administrator, ServerConfig};
 use opnsense_shared::noise::{
     HandshakeMeta, NoiseInitiatorHandshake, StaticKeypair, NOISE_PATTERN,
 };
@@ -18,8 +20,11 @@ use opnsense_shared::{
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
+
+use common::{admin_cookie, log_out, operator_request, EMAIL, ORIGIN, PASSWORD};
 
 #[tokio::test]
 async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
@@ -38,11 +43,14 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
         server_key_path: Some(server_key_path.to_str().unwrap().to_string()),
         allowed_agent_pubkeys: vec![],
         web_dir: "./web/dist".to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
 
     let state = create_state(&server_cfg).unwrap();
-    let app = build_router(state.clone(), &server_cfg.web_dir);
+    let app = build_router(state.clone(), &server_cfg).unwrap();
+    setup_administrator(&state.db, EMAIL, PASSWORD).unwrap();
+    let session = admin_cookie(&app).await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -60,7 +68,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let transport_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .uri("/api/transport")
                 .body(Body::empty())
                 .unwrap(),
@@ -99,7 +107,14 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     // 3. Connect a browser live WebSocket client before agent starts
     let live_url = format!("ws://{addr}/ws/live");
-    let (mut live_ws, _) = connect_async(&live_url).await.unwrap();
+    let mut browser_request = live_url.into_client_request().unwrap();
+    browser_request
+        .headers_mut()
+        .insert(header::COOKIE, session.parse().unwrap());
+    browser_request
+        .headers_mut()
+        .insert(header::ORIGIN, ORIGIN.parse().unwrap());
+    let (mut live_ws, _) = connect_async(browser_request).await.unwrap();
     let first_msg = tokio::time::timeout(Duration::from_secs(3), live_ws.next())
         .await
         .unwrap()
@@ -191,7 +206,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let adopt_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::POST)
                 .uri("/api/agents/adopt")
                 .header("content-type", "application/json")
@@ -269,7 +284,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     // 7. Verify REST API endpoints reflect encrypted Noise_IK session
     let health_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/healthz").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/healthz").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(health_resp.status(), StatusCode::OK);
@@ -284,7 +299,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     let status_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/status").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/status").body(Body::empty()).unwrap())
         .await
         .unwrap();
     let status: StatusResponse = serde_json::from_slice(
@@ -308,7 +323,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let hist_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .uri("/api/history?range=2m")
                 .body(Body::empty())
                 .unwrap(),
@@ -329,7 +344,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     let dev_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/devices").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/devices").body(Body::empty()).unwrap())
         .await
         .unwrap();
     let devices: DevicesResponse = serde_json::from_slice(
@@ -341,7 +356,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let client_hist_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .uri("/api/devices/00:00:5e:00:53:06/history?range=15m")
                 .body(Body::empty())
                 .unwrap(),
@@ -363,7 +378,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let flows_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .uri("/api/devices/00:00:5e:00:53:01/flows")
                 .body(Body::empty())
                 .unwrap(),
@@ -378,7 +393,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
 
     let all_flows_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/flows").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/flows").body(Body::empty()).unwrap())
         .await
         .unwrap();
     let all_flows: AllFlowsResponse = serde_json::from_slice(
@@ -395,7 +410,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let dns_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .uri("/api/devices/00:00:5e:00:53:01/dns?limit=50")
                 .body(Body::empty())
                 .unwrap(),
@@ -408,6 +423,24 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     .unwrap();
     assert!(!client_dns.events.is_empty());
 
+    // Browser logout closes the live socket and leaves the Noise session connected.
+    let logout_resp = log_out(&app, &session).await;
+    assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
+    let close = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(message)) = live_ws.next().await {
+            if let WsMessage::Close(frame) = message {
+                return frame;
+            }
+        }
+        None
+    })
+    .await
+    .expect("browser socket did not close after logout")
+    .expect("expected browser WebSocket close frame");
+    assert_eq!(u16::from(close.code), 1008);
+    assert!(state.inner.read().await.agent_connected);
+    let session = admin_cookie(&app).await;
+
     // 8. Revoke the adopted agent and verify active session closes immediately
     let revoke_body = serde_json::to_vec(&RevokeAgentRequest {
         pubkey: pending_pubkey.clone(),
@@ -416,7 +449,7 @@ async fn end_to_end_noise_ik_adoption_and_encrypted_streaming() {
     let revoke_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::POST)
                 .uri("/api/agents/revoke")
                 .header("content-type", "application/json")
@@ -449,11 +482,12 @@ async fn noise_ik_chunked_large_payload_over_64kib_ws() {
         server_key_path: None,
         allowed_agent_pubkeys: vec![agent_kp.pubkey_b64()],
         web_dir: "./web/dist".to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
     let server_pubkey = *state.server_keypair.public_bytes();
-    let app = build_router(state.clone(), &server_cfg.web_dir);
+    let app = build_router(state.clone(), &server_cfg).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -551,11 +585,12 @@ async fn noise_ik_rejects_wrong_server_pubkey_tampered_ciphertext_replay_and_pla
         server_key_path: None,
         allowed_agent_pubkeys: vec![agent_kp.pubkey_b64()],
         web_dir: "./web/dist".to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
     let real_server_pubkey = *state.server_keypair.public_bytes();
-    let app = build_router(state.clone(), &server_cfg.web_dir);
+    let app = build_router(state.clone(), &server_cfg).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -685,10 +720,11 @@ async fn spa_fallback_serves_index_html_and_assets() {
         server_key_path: None,
         allowed_agent_pubkeys: vec![],
         web_dir: web_dir.to_str().unwrap().to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
-    let app = build_router(state, &server_cfg.web_dir);
+    let app = build_router(state, &server_cfg).unwrap();
 
     for path in [
         "/",
@@ -756,6 +792,7 @@ async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
         server_key_path: None,
         allowed_agent_pubkeys: vec![],
         web_dir: "./web/dist".to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
 
@@ -839,7 +876,9 @@ async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
             .await;
     }
 
-    let app = build_router(state, &server_cfg.web_dir);
+    let app = build_router(state.clone(), &server_cfg).unwrap();
+    setup_administrator(&state.db, EMAIL, PASSWORD).unwrap();
+    let session = admin_cookie(&app).await;
 
     for (range, expected_res, max_first_ts, max_points) in [
         ("2m", 1_u64, now - 100_000, 122_usize),
@@ -849,7 +888,7 @@ async fn history_endpoints_merge_pre_restart_sqlite_with_post_restart_ram() {
         let resp = app
             .clone()
             .oneshot(
-                Request::builder()
+                operator_request(&session)
                     .uri(format!("/api/history?range={range}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -1041,10 +1080,13 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
         server_key_path: Some(server_key_path.to_str().unwrap().to_string()),
         allowed_agent_pubkeys: vec![agent_kp.pubkey_b64()],
         web_dir: "./web/dist".to_string(),
+        web_origin: ORIGIN.to_string(),
         db_flush_interval_secs: 300,
     };
     let state = create_state(&server_cfg).unwrap();
-    let app = build_router(state.clone(), &server_cfg.web_dir);
+    let app = build_router(state.clone(), &server_cfg).unwrap();
+    setup_administrator(&state.db, EMAIL, PASSWORD).unwrap();
+    let session = admin_cookie(&app).await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1101,7 +1143,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     // 1. Verify graceful degradation of GET /api/topology with zero paired APs
     let topo_empty_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/topology").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/topology").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(topo_empty_resp.status(), StatusCode::OK);
@@ -1123,7 +1165,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let test_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::POST)
                 .uri("/api/aps/test")
                 .header("content-type", "application/json")
@@ -1155,7 +1197,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let resp_root = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::POST)
                 .uri("/api/aps")
                 .header("content-type", "application/json")
@@ -1190,7 +1232,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let resp_sat = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::POST)
                 .uri("/api/aps")
                 .header("content-type", "application/json")
@@ -1220,7 +1262,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     // 5. Verify GET /api/aps (mesh detection + zero passwords leaked)
     let list_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/aps").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/aps").body(Body::empty()).unwrap())
         .await
         .unwrap();
     let list_bytes = list_resp.into_body().collect().await.unwrap().to_bytes();
@@ -1255,7 +1297,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let put_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::PUT)
                 .uri(format!("/api/aps/{}", root_view.id))
                 .header("content-type", "application/json")
@@ -1278,7 +1320,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     // 7. Verify GET /api/topology merges OPNsense rates + OpenWrt stations by MAC + mesh hierarchy
     let topo_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/api/topology").body(Body::empty()).unwrap())
+        .oneshot(operator_request(&session).uri("/api/topology").body(Body::empty()).unwrap())
         .await
         .unwrap();
     let topo: TopologyResponse = serde_json::from_slice(
@@ -1329,7 +1371,7 @@ async fn openwrt_ap_crud_noise_push_test_rpc_and_topology_mac_merge() {
     let del_resp = app
         .clone()
         .oneshot(
-            Request::builder()
+            operator_request(&session)
                 .method(Method::DELETE)
                 .uri(format!("/api/aps/{}", sat_view.id))
                 .body(Body::empty())

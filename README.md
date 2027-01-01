@@ -59,18 +59,21 @@ Missing optional components (such as `dpinger` sockets, `dnsmasq`, or the OUI da
 Try the full stack locally with synthetic data — no OPNsense box needed:
 
 ```sh
+# Once, from the repository root. Enter and confirm a password of at least 15 characters.
+DB_PATH=./dev.db cargo run -p opnsense-server -- admin setup admin@example.com
+
 # Terminal 1: Start the collector & API server (auto-generates ./dev-server.key and logs server_pubkey)
 make dev-server
 
 # Terminal 2: Start the mock agent pinned to the server's Base64 X25519 public key
-# (Then click "Adopt" in the UI banner or POST /api/agents/adopt)
+# (Then sign in and click "Adopt" in the UI banner)
 AGENT_SERVER_PUBKEY="<server_pubkey_from_terminal_1>" make dev-agent
 
 # Terminal 3: Start the Vite dev server (proxies /api and /ws to 127.0.0.1:8090)
 cd web && pnpm install && pnpm dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://localhost:5173` and sign in with the administrator email and password. If serving the built UI directly on `http://localhost:8090`, set `WEB_ORIGIN=http://localhost:8090` when running `make dev-server`.
 
 ### 2. Build Release Binaries
 
@@ -95,11 +98,13 @@ Release artifacts are written to:
    ```sh
    docker build -f deploy/truenas/Dockerfile -t opnsense-os:latest .
    ```
-2. Adjust the bind IP / reverse proxy labels in [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml) for your network and start it:
+2. Adjust the bind IP and reverse proxy labels in [`deploy/truenas/compose.yaml`](deploy/truenas/compose.yaml), and set `WEB_ORIGIN` to the exact HTTPS browser origin, including a non-default port if used. From an owner-controlled terminal, provision the administrator in the same SQLite volume the server will use, then start the service:
    ```sh
+   docker compose -f deploy/truenas/compose.yaml run --rm --no-deps opnsense-os \
+     admin setup admin@example.com
    docker compose -f deploy/truenas/compose.yaml up -d
    ```
-3. On first boot, `opnsense-server` auto-generates a persistent static X25519 keypair in `/data/server.key` (`0600`) and prints its Base64 `server_pubkey` and short fingerprint in startup logs (also available at `GET /api/transport` and in the Overview sidebar).
+3. Sign in at the configured web origin. On first boot, `opnsense-server` auto-generates a persistent static X25519 keypair in `/data/server.key` (`0600`) and prints its Base64 `server_pubkey` and short fingerprint in startup logs. Signed-in operators can also find them in the Overview sidebar and at `GET /api/transport`.
 
 ### 4. Deploy the Agent (OPNsense / FreeBSD)
 
@@ -111,11 +116,13 @@ Release artifacts are written to:
    install -m 0755 deploy/opnsense/96-opnsense-os-agent /usr/local/etc/rc.syshook.d/start/96-opnsense-os-agent
    /usr/local/etc/rc.d/opnsense_os_agent onestart
    ```
-4. On first start, `opnsense-agent` auto-generates `/usr/local/etc/opnsense-agent.key` (`0600`) and initiates a `Noise_IK` handshake. Click **Adopt** in the UI's "Ready to adopt" banner (or `POST /api/agents/adopt`, or pre-authorize via `ALLOWED_AGENT_PUBKEYS`) to start encrypted telemetry streaming.
+4. On first start, `opnsense-agent` auto-generates `/usr/local/etc/opnsense-agent.key` (`0600`) and initiates a `Noise_IK` handshake. Sign in and click **Adopt** in the UI's "Ready to adopt" banner, or pre-authorize via `ALLOWED_AGENT_PUBKEYS`, to start encrypted telemetry streaming.
 
 ## Security & Privacy
 
-- **Keep the dashboard private**: bind `opnsense-server` to your LAN or place it behind an authenticated reverse proxy / VPN (such as Tailscale or WireGuard). Never expose the console unauthenticated on the public internet.
+- **Administrator sign-in** uses a single account provisioned with `opnsense-server admin setup EMAIL` against the server's `DB_PATH`. The command prompts for the password and confirmation, stores an Argon2id hash in SQLite, and refuses to replace an existing administrator. The same command provisions an administrator for an existing telemetry database.
+- **Browser sessions** expire after eight hours and are invalidated at sign-out, including live WebSockets. Operator APIs require the session cookie. API mutations and browser WebSocket upgrades also require an `Origin` header matching `WEB_ORIGIN`. The unauthenticated `/healthz` exposes process liveness. The authenticated `/api/healthz` includes agent status.
+- **HTTPS and reverse proxies**. Terminate browser HTTPS at the reverse proxy and forward the original `Origin`, cookies, and `/ws/live` upgrade. Existing OIDC access controls at the proxy can continue to authorize entry to the console. OPNOS then prompts for its administrator credentials and issues its own session. Route Noise agents to `/ws/agent` without browser authentication at the proxy. Plain HTTP browser sign-in is available for loopback development.
 - **End-to-end encrypted agent transport (`Noise_IK_25519_ChaChaPoly_BLAKE2s`)**: `/ws/agent` requires a 1-RTT mutually authenticated Noise_IK handshake over WebSocket Binary frames with chunked framing for large payloads (>64 KiB). No plaintext tokens are transmitted in HTTP upgrade headers or query strings, and plaintext WebSocket frames, wrong server keys, tampered ciphertexts, replays, and unadopted agents are strictly rejected.
 - **UniFi-style agent adoption**: `opnsense-server` persists adopted agent public keys in SQLite (written only on adopt/revoke) and also supports `ALLOWED_AGENT_PUBKEYS` env pre-authorization. Unadopted agents appear in the UI/API for explicit one-click adoption before any telemetry is accepted.
 - **Public-repo safety**: contributors and coding agents should follow [`AGENTS.md`](AGENTS.md) and run `./scripts/check-public-safe.sh --staged` (or `--tracked`) so no real IPs, tokens, `.env`, `.key`, or `.db` files are ever committed.
