@@ -153,7 +153,7 @@ export function InterfacesView({
                 {activeMeta ? activeMeta.label : activeIface}
               </h2>
               {activeMeta && (
-                <span className="text-[11px] text-ink-3 tabular-nums">
+                <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                   {activeMeta.iface}
                 </span>
               )}
@@ -293,7 +293,7 @@ export function InterfacesView({
                       <div className="flex items-center gap-2.5">
                         <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
                         <span className="font-medium text-ink">{iface.label}</span>
-                        <span className="text-[11px] text-ink-3 tabular-nums">
+                        <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                           {iface.iface}
                         </span>
                       </div>
@@ -372,7 +372,7 @@ export function InterfacesView({
                 <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
                 <div className="min-w-0">
                   <div className="font-medium text-ink">{iface.label}</div>
-                  <div className="text-[11px] text-ink-3 tabular-nums">{iface.iface}</div>
+                  <div className="font-mono text-[11px] text-ink-3 tabular-nums">{iface.iface}</div>
                 </div>
               </div>
               <div className="text-right text-[12px] tabular-nums">

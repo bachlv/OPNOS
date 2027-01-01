@@ -188,9 +188,12 @@ importers:
       '@base-ui/react':
         specifier: ^1.10.0
         version: 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@fontsource-variable/inter':
-        specifier: ^6.0.1
-        version: 6.0.1
+      '@fontsource/geist':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/geist-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
       '@hugeicons/core-free-icons':
         specifier: ^4.5.2
         version: 4.5.2
@@ -588,8 +591,11 @@ packages:
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
 
-  '@fontsource-variable/inter@6.0.1':
-    resolution: {integrity: sha512-VFakf7imBMTVCdtuReS2pq/Bg7oD+aN6iEl50LgA9Xtw8+IiI94JDRfTNhzbtSrOB5a30GddSB0xLOxqvaa8Hw==}
+  '@fontsource/geist-mono@6.0.2':
+    resolution: {integrity: sha512-SRbgnsTvplfbORqJQguWlQmSpMRq5Gobc/sGwUWimwuedLikJ78iJVXFI7D/2AO28TAm422kToaX4bGhTeHgFg==}
+
+  '@fontsource/geist@6.0.2':
+    resolution: {integrity: sha512-esgqRsa9lYty4S/TyIVQjZJApB3QKqEw76zMr5pbOyKKRynTCUnbGf6rzzLuw1f1L5NiZXH+PdGlAYrmlJN9Pg==}
 
   '@hugeicons/core-free-icons@4.5.2':
     resolution: {integrity: sha512-0c7HkO43UsyVca3NNXELOdH0NA0RMe8Wflvp/RZYImwXOHbtk3+CQK0jkOAsjnicxI91fzaYDf1I7CxJxrKfLg==}
@@ -2185,7 +2191,9 @@ snapshots:
 
   '@floating-ui/utils@0.2.13': {}
 
-  '@fontsource-variable/inter@6.0.1': {}
+  '@fontsource/geist-mono@6.0.2': {}
+
+  '@fontsource/geist@6.0.2': {}
 
   '@hugeicons/core-free-icons@4.5.2': {}
 

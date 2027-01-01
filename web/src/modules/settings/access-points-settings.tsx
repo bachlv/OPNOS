@@ -583,18 +583,18 @@ export function AccessPointsSettings({
         </div>
 
         <p className="text-[11px] leading-relaxed text-ink-3">
-          Creates a least-privilege <span className="tabular-nums">opnos</span> rpcd user
-          with read-only access to <span className="tabular-nums">system.board</span>,{" "}
-          <span className="tabular-nums">system.info</span>,{" "}
-          <span className="tabular-nums">network.wireless.status</span>,{" "}
-          <span className="tabular-nums">iwinfo.*</span>,{" "}
-          <span className="tabular-nums">hostapd.*.get_clients</span>, and read-only{" "}
-          <span className="tabular-nums">usteer</span> calls. Credentials are encrypted at
+          Creates a least-privilege <span className="font-mono">opnos</span> rpcd user
+          with read-only access to <span className="font-mono">system.board</span>,{" "}
+          <span className="font-mono">system.info</span>,{" "}
+          <span className="font-mono">network.wireless.status</span>,{" "}
+          <span className="font-mono">iwinfo.*</span>,{" "}
+          <span className="font-mono">hostapd.*.get_clients</span>, and read-only{" "}
+          <span className="font-mono">usteer</span> calls. Credentials are encrypted at
           rest using your server Noise key.
         </p>
 
         {snippetExpanded && (
-          <pre className="overflow-x-auto rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed whitespace-pre text-ink tabular-nums">
+          <pre className="font-mono overflow-x-auto rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed whitespace-pre text-ink tabular-nums">
             {OPENWRT_RO_SNIPPET}
           </pre>
         )}

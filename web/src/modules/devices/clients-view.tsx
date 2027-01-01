@@ -121,7 +121,7 @@ function ClientTableRow({
 
       {/* 2. IP Address */}
       <td className="p-2.5 align-middle">
-        <div className="truncate font-medium text-blue tabular-nums">
+        <div className="truncate font-mono font-medium text-blue tabular-nums">
           {primaryIpv4 ?? (dev.ipv6s[0] || "—")}
         </div>
         <div className="truncate text-[11px] text-ink-3">{ipTag}</div>
@@ -131,7 +131,7 @@ function ClientTableRow({
       <td className="p-2.5 align-middle">
         <div className="flex items-center gap-1.5">
           <VlanPill label={dev.iface_label} />
-          <span className="truncate text-[11px] text-ink-3 tabular-nums">
+          <span className="truncate font-mono text-[11px] text-ink-3 tabular-nums">
             {dev.iface}
           </span>
         </div>

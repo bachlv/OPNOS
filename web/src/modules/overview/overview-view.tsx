@@ -99,7 +99,7 @@ function InterfaceBadge({ id, color }: { id: string; color: string }) {
   return (
     <Badge
       variant="outline"
-      className="rounded-full"
+      className="rounded-full font-mono"
       style={{ borderColor: color, color }}
     >
       {id}
@@ -467,13 +467,13 @@ export function OverviewView({
             <div className="flex flex-col text-[12px]">
               <div className="flex items-center justify-between gap-3 py-[3px]">
                 <span className="shrink-0 whitespace-nowrap text-ink-2">WAN IPv4</span>
-                <span className="truncate text-right font-medium text-ink tabular-nums">
+                <span className="truncate text-right font-mono font-medium text-ink tabular-nums">
                   {system?.wan_ipv4 || "—"}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 py-[3px]">
                 <span className="shrink-0 whitespace-nowrap text-ink-2">IPv6 prefix</span>
-                <span className="truncate text-right text-[11px] font-medium text-ink tabular-nums">
+                <span className="truncate text-right font-mono text-[11px] font-medium text-ink tabular-nums">
                   {system?.wan_ipv6_prefix || "—"}
                 </span>
               </div>
@@ -533,7 +533,7 @@ export function OverviewView({
                     <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-2">
                       <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
                       <span className="truncate font-medium text-ink">{iface.label}</span>
-                      <span className="text-[10px] text-ink-3 tabular-nums">{iface.iface}</span>
+                      <span className="font-mono text-[10px] text-ink-3 tabular-nums">{iface.iface}</span>
                     </span>
                     <span className="inline-grid shrink-0 grid-cols-[58px_58px] gap-1 text-right text-[11px] whitespace-nowrap tabular-nums">
                       <span className="text-rate-up">↑ {formatBpsCompact(iface.tx_bps)}</span>
@@ -545,7 +545,7 @@ export function OverviewView({
               {hello && (
                 <div className="mt-1 flex items-center justify-between gap-3 border-t border-hairline pt-2 text-[11px]">
                   <span className="text-ink-3">System</span>
-                  <span className="truncate text-ink-2 tabular-nums">{hello.os_version}</span>
+                  <span className="truncate font-mono text-ink-2 tabular-nums">{hello.os_version}</span>
                 </div>
               )}
             </div>
@@ -558,7 +558,7 @@ export function OverviewView({
             <div className="flex items-center gap-1.5">
               <Globe size={15} strokeWidth={1.8} className="shrink-0 text-ink-2" />
               <span className="text-[12px] font-semibold text-ink">
-                WAN · {wanIface?.iface ?? "pppoe0"}
+                WAN · <span className="font-mono">{wanIface?.iface ?? "pppoe0"}</span>
               </span>
             </div>
             <button
@@ -732,7 +732,7 @@ export function OverviewView({
                 <span className="text-ink-3">Protocol</span>
                 <TooltipHint content={transport.protocol} passive>
                   <span
-                    className="font-medium tabular-nums"
+                    className="font-mono font-medium tabular-nums"
                     style={{
                       color:
                         agentConnected && transport.encrypted
@@ -750,7 +750,7 @@ export function OverviewView({
                   <button
                     type="button"
                     onClick={handleCopyServerPubkey}
-                    className="inline-flex cursor-pointer items-center gap-1 text-ink-2 tabular-nums transition-colors hover:text-blue"
+                    className="inline-flex cursor-pointer items-center gap-1 font-mono text-ink-2 tabular-nums transition-colors hover:text-blue"
                   >
                     <span>{copiedServerKey ? "Copied pubkey" : transport.server_fingerprint}</span>
                     {copiedServerKey ? (
@@ -766,7 +766,7 @@ export function OverviewView({
                   <span className="text-ink-3">Agent key</span>
                   <TooltipHint content={transport.active_agent_pubkey} passive>
                     <span
-                      className="text-ink-2 tabular-nums"
+                      className="font-mono text-ink-2 tabular-nums"
                     >
                       {transport.active_agent_fingerprint}
                     </span>
@@ -780,7 +780,7 @@ export function OverviewView({
                       key={pending.pubkey}
                       className="flex items-center justify-between gap-2"
                     >
-                      <span className="truncate text-ink tabular-nums">
+                      <span className="truncate font-mono text-ink tabular-nums">
                         {pending.hostname ?? "Agent"} · {pending.fingerprint.slice(0, 9)}
                       </span>
                       <Button
@@ -945,7 +945,7 @@ export function OverviewView({
                           <div className="flex items-center gap-2">
                             <StatusDot tone={iface.link_up ? "ok" : "bad"} size="xs" />
                             <span className="font-medium text-ink">{iface.label}</span>
-                            <Badge variant="outline" className="rounded-full">{iface.iface}</Badge>
+                            <Badge variant="outline" className="rounded-full font-mono">{iface.iface}</Badge>
                           </div>
                         </td>
                         <td className="px-2.5 py-2 align-middle">
