@@ -69,6 +69,138 @@ async fn browser_setup_password_minimum_is_eight_characters() {
 }
 
 #[tokio::test]
+async fn password_change_requires_current_password_and_revokes_all_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = bootstrap_config(temp.path());
+    let state = create_state(&config).unwrap();
+    setup_administrator(&state.db, "Owner@Example.com", PASSWORD).unwrap();
+    let first = build_router(state, &config).unwrap();
+    let second = build_router(create_state(&config).unwrap(), &config).unwrap();
+
+    let account = Request::get("/api/auth/account")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        request_status(&first, account).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let session_for = |response: axum::response::Response| {
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let session_one = session_for(log_in(&first, "owner@example.com", PASSWORD, ORIGIN).await);
+    let session_two = session_for(log_in(&first, "owner@example.com", PASSWORD, ORIGIN).await);
+    let response = first
+        .clone()
+        .oneshot(
+            operator_request(&session_one)
+                .method(Method::GET)
+                .uri("/api/auth/account")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let account: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(account, serde_json::json!({"login":"owner@example.com"}));
+
+    let change = |session: &str, origin: &str, current: &str, new: &str| {
+        Request::post("/api/auth/password")
+            .header(header::COOKIE, session)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"current_password":current,"new_password":new}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        request_status(&first, change("", ORIGIN, PASSWORD, "test-pwd")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request_status(
+            &first,
+            change(&session_one, "https://example.com", PASSWORD, "test-pwd")
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request_status(&first, change(&session_one, ORIGIN, PASSWORD, "test-pw")).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request_status(
+            &first,
+            change(&session_one, ORIGIN, "wrong-test-password", "test-pwd")
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        session_status(&first, Some(&session_one)).await,
+        "authenticated"
+    );
+
+    let (one, two) = tokio::join!(
+        first
+            .clone()
+            .oneshot(change(&session_one, ORIGIN, PASSWORD, "test-pwd")),
+        second
+            .clone()
+            .oneshot(change(&session_two, ORIGIN, PASSWORD, "test-pass11")),
+    );
+    let one = one.unwrap();
+    let two = two.unwrap();
+    let winner = match (one.status(), two.status()) {
+        (StatusCode::NO_CONTENT, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+            assert!(one.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0"));
+            "test-pwd"
+        }
+        (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, StatusCode::NO_CONTENT) => {
+            assert!(two.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0"));
+            "test-pass11"
+        }
+        other => panic!("unexpected concurrent change result: {other:?}"),
+    };
+    assert_eq!(
+        session_status(&first, Some(&session_one)).await,
+        "signed_out"
+    );
+    assert_eq!(
+        session_status(&second, Some(&session_two)).await,
+        "signed_out"
+    );
+    assert_eq!(
+        log_in(&first, "owner@example.com", PASSWORD, ORIGIN)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        log_in(&second, "owner@example.com", winner, ORIGIN)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
 async fn browser_bootstrap_is_single_use_across_server_instances() {
     let base = std::env::temp_dir().join(format!("opnsense_bootstrap_{}", std::process::id()));
     let config = bootstrap_config(&base);

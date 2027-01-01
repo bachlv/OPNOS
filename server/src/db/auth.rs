@@ -18,6 +18,16 @@ impl Database {
         has_administrator(&self.conn.lock().unwrap())
     }
 
+    pub(crate) fn administrator_login(&self) -> Result<Option<String>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT email FROM administrator WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+    }
+
     pub(crate) fn administrator_credentials(&self) -> Result<Option<(String, String)>> {
         self.conn
             .lock()
@@ -121,13 +131,22 @@ impl Database {
 
     pub(crate) fn create_admin_session(
         &self,
+        verified_password_hash: &str,
         token_hash: &[u8],
         expires_at_ms: i64,
         now_ms: i64,
         previous_token_hash: Option<&[u8]>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let password_unchanged = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM administrator WHERE id = 1 AND password_hash = ?1)",
+            [verified_password_hash],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !password_unchanged {
+            return Ok(false);
+        }
         tx.execute(
             "DELETE FROM admin_sessions WHERE expires_at_ms <= ?1 OR token_hash = ?2",
             params![now_ms, previous_token_hash],
@@ -136,7 +155,37 @@ impl Database {
             "INSERT INTO admin_sessions (token_hash, expires_at_ms) VALUES (?1, ?2)",
             params![token_hash, expires_at_ms],
         )?;
-        tx.commit()
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub(crate) fn change_administrator_password(
+        &self,
+        session_token_hash: &[u8],
+        verified_password_hash: &str,
+        new_password_hash: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE administrator SET password_hash = ?1
+             WHERE id = 1 AND password_hash = ?2 AND EXISTS (
+                 SELECT 1 FROM admin_sessions WHERE token_hash = ?3 AND expires_at_ms > ?4
+             )",
+            params![
+                new_password_hash,
+                verified_password_hash,
+                session_token_hash,
+                now_ms
+            ],
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM admin_sessions", [])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub(crate) fn admin_session_expiry(

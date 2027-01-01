@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use cookie::{Cookie, SameSite};
@@ -59,10 +59,15 @@ pub fn issue_bootstrap_token(db: &Database) -> Result<String, String> {
 fn validate_setup_credentials(login: &str, password: &str) -> Result<String, &'static str> {
     let login = normalize_login(login)
         .ok_or("Enter an email address or a username with 3–64 letters, digits, dots, hyphens or underscores.")?;
+    validate_new_password(password)?;
+    Ok(login)
+}
+
+fn validate_new_password(password: &str) -> Result<(), &'static str> {
     if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 8 {
         return Err("Use a password with at least 8 characters and at most 1024 bytes.");
     }
-    Ok(login)
+    Ok(())
 }
 
 fn hash_password(password: &str) -> Result<String, String> {
@@ -71,6 +76,13 @@ fn hash_password(password: &str) -> Result<String, String> {
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
         .map_err(|err| err.to_string())
+}
+
+fn verify_password(password: &str, hash: &str) -> Result<bool, String> {
+    let hash = PasswordHash::new(hash).map_err(|err| err.to_string())?;
+    Ok(Argon2::default()
+        .verify_password(password.as_bytes(), &hash)
+        .is_ok())
 }
 
 fn normalize_login(login: &str) -> Option<String> {
@@ -107,6 +119,7 @@ pub(crate) struct WebAuth {
     secure_cookie: bool,
     session_changes: watch::Sender<()>,
     login_attempts: Mutex<VecDeque<Instant>>,
+    password_change_attempts: Mutex<VecDeque<Instant>>,
     password_check: Arc<Semaphore>,
 }
 
@@ -140,6 +153,7 @@ impl WebAuth {
             secure_cookie,
             session_changes,
             login_attempts: Mutex::new(VecDeque::with_capacity(LOGIN_ATTEMPTS)),
+            password_change_attempts: Mutex::new(VecDeque::with_capacity(LOGIN_ATTEMPTS)),
             password_check: Arc::new(Semaphore::new(1)),
         }))
     }
@@ -211,22 +225,22 @@ impl WebAuth {
                 expires_at_ms,
             }))
     }
+}
 
-    fn record_login_attempt(&self) -> bool {
-        let mut attempts = self.login_attempts.lock().unwrap();
-        let now = Instant::now();
-        while attempts
-            .front()
-            .is_some_and(|at| now.duration_since(*at) >= LOGIN_WINDOW)
-        {
-            attempts.pop_front();
-        }
-        if attempts.len() >= LOGIN_ATTEMPTS {
-            return false;
-        }
-        attempts.push_back(now);
-        true
+fn record_attempt(attempts: &Mutex<VecDeque<Instant>>) -> bool {
+    let mut attempts = attempts.lock().unwrap();
+    let now = Instant::now();
+    while attempts
+        .front()
+        .is_some_and(|at| now.duration_since(*at) >= LOGIN_WINDOW)
+    {
+        attempts.pop_front();
     }
+    if attempts.len() >= LOGIN_ATTEMPTS {
+        return false;
+    }
+    attempts.push_back(now);
+    true
 }
 
 #[derive(Clone)]
@@ -267,6 +281,14 @@ pub(crate) fn routes(auth: Arc<WebAuth>) -> Router<Arc<AppState>> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .with_state(auth)
+}
+
+pub(crate) fn account_routes(auth: Arc<WebAuth>) -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/auth/account", get(account))
+        .route("/api/auth/password", post(change_password))
+        .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(auth)
 }
 
@@ -327,6 +349,80 @@ struct Login {
     #[serde(alias = "email")]
     login: String,
     password: String,
+}
+
+#[derive(Serialize)]
+struct Account {
+    login: String,
+}
+
+async fn account(State(auth): State<Arc<WebAuth>>) -> Result<Json<Account>, Response> {
+    let login = auth
+        .db
+        .administrator_login()
+        .map_err(auth_unavailable)?
+        .ok_or_else(setup_complete)?;
+    Ok(Json(Account { login }))
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+async fn change_password(
+    State(auth): State<Arc<WebAuth>>,
+    Extension(session): Extension<AdminSession>,
+    Json(request): Json<PasswordChange>,
+) -> Result<Response, Response> {
+    validate_new_password(&request.new_password)
+        .map_err(|message| error_response(StatusCode::BAD_REQUEST, message))?;
+    let wrong_password =
+        || error_response(StatusCode::FORBIDDEN, "The current password is incorrect.");
+    if request.current_password.is_empty() || request.current_password.len() > MAX_PASSWORD_BYTES {
+        return Err(wrong_password());
+    }
+    let permit = auth
+        .password_check
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| password_change_limited())?;
+    if !record_attempt(&auth.password_change_attempts) {
+        return Err(password_change_limited());
+    }
+    let (_, hash) = auth
+        .db
+        .administrator_credentials()
+        .map_err(auth_unavailable)?
+        .ok_or_else(setup_complete)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if !verify_password(&request.current_password, &hash)? {
+            return Ok::<_, String>(None);
+        }
+        let replacement = hash_password(&request.new_password)?;
+        Ok(Some((hash, replacement)))
+    })
+    .await
+    .map_err(auth_unavailable)?
+    .map_err(auth_unavailable)?;
+    let Some((hash, replacement)) = result else {
+        return Err(wrong_password());
+    };
+    let updated = auth
+        .db
+        .change_administrator_password(&session.token_hash, &hash, &replacement, now_unix_ms())
+        .map_err(auth_unavailable)?;
+    if !updated {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "Sign in again to change your password.",
+        ));
+    }
+    auth.password_change_attempts.lock().unwrap().clear();
+    auth.session_changes.send_replace(());
+    Ok(auth.cookie(String::new(), cookie::time::Duration::ZERO))
 }
 
 #[derive(Deserialize)]
@@ -500,17 +596,13 @@ async fn login(
         .clone()
         .try_acquire_owned()
         .map_err(|_| login_limited())?;
-    if !auth.record_login_attempt() {
+    if !record_attempt(&auth.login_attempts) {
         return Err(login_limited());
     }
-    let password_matches = tokio::task::spawn_blocking(move || {
+    let (hash, password_matches) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let parsed = PasswordHash::new(&hash).map_err(|err| err.to_string())?;
-        Ok::<_, String>(
-            Argon2::default()
-                .verify_password(credentials.password.as_bytes(), &parsed)
-                .is_ok(),
-        )
+        let matches = verify_password(&credentials.password, &hash)?;
+        Ok::<_, String>((hash, matches))
     })
     .await
     .map_err(auth_unavailable)?
@@ -522,14 +614,19 @@ async fn login(
     let token = random_bytes::<32>().map_err(auth_unavailable)?;
     let now_ms = now_unix_ms();
     let previous = auth.token_hash(&headers);
-    auth.db
+    let created = auth
+        .db
         .create_admin_session(
+            &hash,
             &Sha256::digest(token),
             now_ms + SESSION_TTL.whole_milliseconds() as i64,
             now_ms,
             previous.as_ref().map(|digest| digest.as_slice()),
         )
         .map_err(auth_unavailable)?;
+    if !created {
+        return Err(invalid_credentials());
+    }
     auth.login_attempts.lock().unwrap().clear();
     if previous.is_some() {
         auth.session_changes.send_replace(());
@@ -552,10 +649,15 @@ async fn logout(
 }
 
 fn login_limited() -> Response {
-    let mut response = error_response(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Too many sign-in attempts. Try again in a minute.",
-    );
+    rate_limited("Too many sign-in attempts. Try again in a minute.")
+}
+
+fn password_change_limited() -> Response {
+    rate_limited("Too many password-change attempts. Try again in a minute.")
+}
+
+fn rate_limited(message: &str) -> Response {
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, message);
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));

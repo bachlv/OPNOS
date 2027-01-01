@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
+import { minimumPasswordLength, minimumPasswordPattern, passwordInputLimit } from "./password-policy";
+
 interface PublicIdentity {
   server_pubkey: string;
   server_fingerprint: string;
@@ -14,8 +16,6 @@ interface PublicIdentity {
 
 type KeyAction = "generate" | "reuse";
 
-const minimumPasswordLength = 8;
-const minimumPasswordPattern = `[\\s\\S]{${minimumPasswordLength},}`;
 
 async function getKeyAction(signal: AbortSignal): Promise<KeyAction | "complete"> {
   const response = await fetch("/api/auth/setup", { cache: "no-store", signal });
@@ -186,12 +186,12 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
             </Field.Root>
             <Field.Root className="flex flex-col gap-2">
               <Label htmlFor="setup-password">Password</Label>
-              <Input id="setup-password" name="password" type="password" autoComplete="new-password" required minLength={minimumPasswordLength} pattern={minimumPasswordPattern} maxLength={1024} aria-describedby="setup-password-hint" />
+              <Input id="setup-password" name="password" type="password" autoComplete="new-password" required minLength={minimumPasswordLength} pattern={minimumPasswordPattern} maxLength={passwordInputLimit} aria-describedby="setup-password-hint" />
               <p id="setup-password-hint" className="text-muted-foreground">Use at least {minimumPasswordLength} characters.</p>
             </Field.Root>
             <Field.Root className="flex flex-col gap-2">
               <Label htmlFor="setup-confirmation">Confirm password</Label>
-              <Input id="setup-confirmation" name="confirmation" type="password" autoComplete="new-password" required minLength={minimumPasswordLength} pattern={minimumPasswordPattern} maxLength={1024} />
+              <Input id="setup-confirmation" name="confirmation" type="password" autoComplete="new-password" required minLength={minimumPasswordLength} pattern={minimumPasswordPattern} maxLength={passwordInputLimit} />
             </Field.Root>
           </fieldset>
           <fieldset className="flex flex-col gap-2" disabled={pending}>

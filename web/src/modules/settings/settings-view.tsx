@@ -53,6 +53,7 @@ import type {
   UpdateApPayload,
 } from "@/lib/types";
 import { AccessPointsSettings } from "./access-points-settings";
+import { AuthenticationSettings } from "./authentication-settings";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusDot } from "@/components/ui/status-dot";
 
@@ -80,6 +81,13 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabDef> = [
     keywords: "openwrt access points ap wifi ubus mesh radios wireless ssid",
   },
   {
+    id: "authentication",
+    label: "Authentication",
+    shortLabel: "Auth",
+    icon: Lock,
+    keywords: "authentication administrator account username email password session sign in security",
+  },
+  {
     id: "general",
     label: "Appearance & System",
     shortLabel: "System",
@@ -97,6 +105,7 @@ const THEME_OPTIONS: ReadonlyArray<{ id: ThemePreference; label: string }> = [
 interface SettingsViewProps {
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
+  onPasswordChanged: () => void;
   transport: TransportStatus | null;
   aps: AccessPointView[];
   hello: HelloPayload | null;
@@ -129,6 +138,7 @@ function getRuntimeAgentWsUrl(): string {
 export function SettingsView({
   activeTab,
   onSelectTab,
+  onPasswordChanged,
   transport,
   aps,
   hello,
@@ -849,6 +859,8 @@ export function SettingsView({
                 onDeleteAp={onDeleteAp}
                 onTestAp={onTestAp}
               />
+            ) : activeTab === "authentication" ? (
+              <AuthenticationSettings onPasswordChanged={onPasswordChanged} />
             ) : (
               /* ==================== TAB 3: APPEARANCE & SYSTEM ==================== */
               <>

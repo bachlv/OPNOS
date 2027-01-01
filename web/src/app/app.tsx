@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, type NavSection } from "./app-shell";
 import { AdministratorSignIn, getAdministratorSession, type AdministratorSession } from "@/modules/auth/administrator-sign-in";
 import { ClientDetailView } from "@/modules/devices/client-detail-view";
@@ -38,6 +38,8 @@ export function App() {
   const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
   const dark = themePref === "system" ? systemDark : themePref === "dark";
   const [status, setStatus] = useState<AdministratorSession | "loading" | "unavailable">("loading");
+  const [passwordChanged, setPasswordChanged] = useState(false);
+  const sessionRevision = useRef(0);
 
   useEffect(() => {
     const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -64,8 +66,12 @@ export function App() {
   }, [dark, themePref]);
 
   const checkSession = useCallback(async (signal?: AbortSignal) => {
+    const revision = sessionRevision.current;
     const session = await getAdministratorSession(signal);
-    if (!signal?.aborted) setStatus(session);
+    if (!signal?.aborted && revision === sessionRevision.current) {
+      if (session === "authenticated") setPasswordChanged(false);
+      setStatus(session);
+    }
     return session;
   }, []);
 
@@ -84,11 +90,18 @@ export function App() {
   const onSignOut = useCallback(async () => {
     const response = await fetch("/api/auth/logout", { method: "POST" });
     if (!response.ok) throw new Error("Sign-out failed.");
+    sessionRevision.current += 1;
+    setStatus("signed_out");
+  }, []);
+
+  const onPasswordChanged = useCallback(() => {
+    sessionRevision.current += 1;
+    setPasswordChanged(true);
     setStatus("signed_out");
   }, []);
 
   if (status !== "authenticated") {
-    return <AdministratorSignIn status={status} onCheckSession={checkSession} />;
+    return <AdministratorSignIn status={status} passwordChanged={passwordChanged} onCheckSession={checkSession} />;
   }
 
   return (
@@ -98,16 +111,18 @@ export function App() {
       onThemePrefChange={setThemePref}
       onConnectionLost={onConnectionLost}
       onSignOut={onSignOut}
+      onPasswordChanged={onPasswordChanged}
     />
   );
 }
 
-function Console({ dark, themePref, onThemePrefChange, onConnectionLost, onSignOut }: {
+function Console({ dark, themePref, onThemePrefChange, onConnectionLost, onSignOut, onPasswordChanged }: {
   dark: boolean;
   themePref: ThemePreference;
   onThemePrefChange: (theme: ThemePreference) => void;
   onConnectionLost: (signal: AbortSignal) => void;
   onSignOut: () => Promise<void>;
+  onPasswordChanged: () => void;
 }) {
   const { route, navigate } = useRouter();
   const [overviewIface, setOverviewIface] = useState<string>("pppoe0");
@@ -360,6 +375,7 @@ function Console({ dark, themePref, onThemePrefChange, onConnectionLost, onSignO
           <SettingsView
             activeTab={route.settingsTab ?? "paired-devices"}
             onSelectTab={handleSelectSettingsTab}
+            onPasswordChanged={onPasswordChanged}
             transport={telemetry.transport}
             aps={telemetry.aps}
             hello={telemetry.hello}

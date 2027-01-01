@@ -22,9 +22,11 @@ export async function getAdministratorSession(signal?: AbortSignal): Promise<Adm
 
 export function AdministratorSignIn({
   status,
+  passwordChanged,
   onCheckSession,
 }: {
   status: SignInStatus;
+  passwordChanged: boolean;
   onCheckSession: () => Promise<AdministratorSession>;
 }) {
   const [pending, setPending] = useState(false);
@@ -97,6 +99,7 @@ export function AdministratorSignIn({
               <CardContent className="flex flex-col gap-4">
                 {status === "signed_out" && (
                   <fieldset className="flex flex-col gap-4" disabled={pending}>
+                    {passwordChanged && <p role="status">Password changed. Sign in with your new password.</p>}
                     <Field.Root className="flex flex-col gap-2">
                       <Label htmlFor="login">Username or email</Label>
                       <Input id="login" name="login" autoComplete="username" required maxLength={254} />

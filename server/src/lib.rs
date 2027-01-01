@@ -96,6 +96,7 @@ pub fn parse_csv_keys(raw: &str) -> Vec<String> {
 pub fn build_router(state: Arc<AppState>, config: &ServerConfig) -> Result<Router, String> {
     let auth = auth::WebAuth::new(state.clone(), &config.web_origin)?;
     let operator = api::operator_routes()
+        .merge(auth::account_routes(auth.clone()))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth::require_session,

@@ -136,7 +136,7 @@ export interface ClientHistoryResponse {
 
 export type ClientDetailTab = "overview" | "activity";
 
-export type SettingsTab = "paired-devices" | "access-points" | "general";
+export type SettingsTab = "paired-devices" | "access-points" | "authentication" | "general";
 
 export type ThemePreference = "light" | "dark" | "system";
 

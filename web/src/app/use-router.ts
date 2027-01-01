@@ -37,6 +37,8 @@ function parseSettingsTab(raw?: string): { tab: SettingsTab; canonicalize: boole
       return { tab: "paired-devices", canonicalize: false };
     case "access-points":
       return { tab: "access-points", canonicalize: false };
+    case "authentication":
+      return { tab: "authentication", canonicalize: false };
     case "general":
       return { tab: "general", canonicalize: false };
     default:
