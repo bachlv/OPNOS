@@ -63,7 +63,7 @@ export function GatewayVendorIcon({
           fontSize="7.2"
           fontWeight="700"
           fill={isVn ? "#22c55e" : isV6 ? "#38bdf8" : "#a78bfa"}
-          fontFamily="system-ui, sans-serif"
+          fontFamily='"Geist", ui-sans-serif, system-ui, sans-serif'
         >
           {isVn ? "VN" : isV6 ? "v6" : "SG"}
         </text>

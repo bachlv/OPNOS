@@ -613,7 +613,7 @@ export function N150Chassis({
           <Bezel />
           <g
             fill="#f4f5f6"
-            fontFamily="Arial, sans-serif"
+            fontFamily='"Geist", ui-sans-serif, system-ui, sans-serif'
             fontWeight="bold"
             fontSize="14"
             letterSpacing="0.8"

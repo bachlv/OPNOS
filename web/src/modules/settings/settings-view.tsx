@@ -362,11 +362,11 @@ export function SettingsView({
         <div className="mt-auto flex flex-col px-2 pb-3 text-[11px] leading-relaxed text-ink-3">
           <Separator className="mb-3" />
           <div className="font-medium text-ink-2">OPNOS</div>
-          <div className="tabular-nums">
+          <div className="font-mono tabular-nums">
             {hello?.os_version || "Noise_IK Transport"}
           </div>
           {hello?.agent_version && (
-            <div className="tabular-nums">Agent v{hello.agent_version}</div>
+            <div className="font-mono tabular-nums">Agent v{hello.agent_version}</div>
           )}
         </div>
       </aside>
@@ -423,7 +423,7 @@ export function SettingsView({
                         className="tabular-nums"
                       >
                         <Lock className="size-2.5" strokeWidth={2.2} />
-                        <span>
+                        <span className="font-mono">
                           {transport?.protocol || "Noise_IK_25519_ChaChaPoly_BLAKE2s"}
                         </span>
                       </Badge>
@@ -452,7 +452,7 @@ export function SettingsView({
                       <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[12px]">
                         <span className="text-ink-2">Server fingerprint</span>
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="font-medium text-ink tabular-nums">
+                          <span className="font-mono font-medium text-ink tabular-nums">
                             {transport.server_fingerprint}
                           </span>
                           <Button
@@ -477,14 +477,14 @@ export function SettingsView({
                       <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[12px]">
                         <span className="text-ink-2">
                           Server public key{" "}
-                          <span className="text-[11px] text-ink-3 tabular-nums">
+                          <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                             (AGENT_SERVER_PUBKEY)
                           </span>
                         </span>
                         <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:w-auto sm:justify-end">
                           <TooltipHint content={transport.server_pubkey} passive>
                             <span
-                              className="text-[11px] break-all text-ink tabular-nums sm:truncate sm:text-[12px]"
+                              className="font-mono text-[11px] break-all text-ink tabular-nums sm:truncate sm:text-[12px]"
                             >
                               {transport.server_pubkey}
                             </span>
@@ -543,7 +543,7 @@ export function SettingsView({
                         </div>
 
                         {snippetExpanded && (
-                          <pre className="rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink tabular-nums">
+                          <pre className="font-mono rounded-[var(--o5-r-panel)] border border-hairline bg-subtle p-3 text-[11px] leading-relaxed break-all whitespace-pre-wrap text-ink tabular-nums">
                             {envSnippet}
                           </pre>
                         )}
@@ -596,24 +596,24 @@ export function SettingsView({
                                     <span>Pending</span>
                                   </Badge>
                                   {agent.agent_version && (
-                                    <Badge variant="subtle" className="tabular-nums">
+                                    <Badge variant="subtle" className="font-mono tabular-nums">
                                       v{agent.agent_version}
                                     </Badge>
                                   )}
                                   {agent.remote_addr && (
-                                    <Badge variant="subtle" className="tabular-nums">
+                                    <Badge variant="subtle" className="font-mono tabular-nums">
                                       {agent.remote_addr}
                                     </Badge>
                                   )}
                                 </div>
 
                                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-3 tabular-nums">
-                                  <span>FP {agent.fingerprint}</span>
+                                  <span className="font-mono">FP {agent.fingerprint}</span>
                                   <TooltipHint content={`Copy public key (${agent.pubkey})`}>
                                     <button
                                       type="button"
                                       onClick={() => void handleCopy(copyKeyId, agent.pubkey)}
-                                      className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-blue"
+                                      className="inline-flex cursor-pointer items-center gap-1 font-mono transition-colors hover:text-blue"
                                     >
                                       <span>
                                         {copiedId === copyKeyId
@@ -726,7 +726,7 @@ export function SettingsView({
                                   )}
 
                                   {agent.agent_version && (
-                                    <Badge variant="subtle" className="tabular-nums">
+                                    <Badge variant="subtle" className="font-mono tabular-nums">
                                       v{agent.agent_version}
                                     </Badge>
                                   )}
@@ -938,7 +938,7 @@ export function SettingsView({
                     </div>
                     <div className="flex items-center justify-between gap-3 py-2.5">
                       <span className="text-ink-2">Operating system</span>
-                      <span className="text-ink tabular-nums">
+                      <span className="font-mono text-ink tabular-nums">
                         {hello?.os_version || "—"}
                       </span>
                     </div>
@@ -958,13 +958,13 @@ export function SettingsView({
                     </div>
                     <div className="flex items-center justify-between gap-3 py-2.5">
                       <span className="text-ink-2">Agent version</span>
-                      <span className="text-ink tabular-nums">
+                      <span className="font-mono text-ink tabular-nums">
                         {hello?.agent_version ? `v${hello.agent_version}` : "—"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-2.5">
                       <span className="text-ink-2">Transport protocol</span>
-                      <span className="text-ink tabular-nums">
+                      <span className="font-mono text-ink tabular-nums">
                         {transport?.protocol || "Noise_IK_25519_ChaChaPoly_BLAKE2s"}
                       </span>
                     </div>
