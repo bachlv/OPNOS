@@ -61,8 +61,19 @@ pub async fn browser_setup(
     login: &str,
     identity: &str,
 ) -> axum::response::Response {
+    browser_setup_with_password(app, origin, token, login, identity, PASSWORD).await
+}
+
+pub async fn browser_setup_with_password(
+    app: &Router,
+    origin: &str,
+    token: &str,
+    login: &str,
+    identity: &str,
+    password: &str,
+) -> axum::response::Response {
     let body = serde_json::json!({
-        "token": token, "login": login, "password": PASSWORD, "identity": identity,
+        "token": token, "login": login, "password": password, "identity": identity,
     });
     app.clone()
         .oneshot(

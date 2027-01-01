@@ -59,8 +59,8 @@ pub fn issue_bootstrap_token(db: &Database) -> Result<String, String> {
 fn validate_setup_credentials(login: &str, password: &str) -> Result<String, &'static str> {
     let login = normalize_login(login)
         .ok_or("Enter an email address or a username with 3–64 letters, digits, dots, hyphens or underscores.")?;
-    if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 15 {
-        return Err("Use a password with at least 15 characters and at most 1024 bytes.");
+    if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 8 {
+        return Err("Use a password with at least 8 characters and at most 1024 bytes.");
     }
     Ok(login)
 }

@@ -16,7 +16,8 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
 use tower::ServiceExt;
 
 use common::{
-    admin_cookie, browser_setup, log_in, log_out, operator_request, EMAIL, ORIGIN, PASSWORD,
+    admin_cookie, browser_setup, browser_setup_with_password, log_in, log_out, operator_request,
+    EMAIL, ORIGIN, PASSWORD,
 };
 
 fn bootstrap_config(base: &std::path::Path) -> ServerConfig {
@@ -30,6 +31,40 @@ fn bootstrap_config(base: &std::path::Path) -> ServerConfig {
         web_dir: "./web/dist".into(),
         web_origin: ORIGIN.into(),
         db_flush_interval_secs: 300,
+    }
+}
+
+#[tokio::test]
+async fn browser_setup_password_minimum_is_eight_characters() {
+    let temp = tempfile::tempdir().unwrap();
+    for password in ["test-pwd", "test-pass11", PASSWORD] {
+        let config = bootstrap_config(&temp.path().join(password));
+        let db = Database::open(&config.db_path).unwrap();
+        let app = build_router(create_state(&config).unwrap(), &config).unwrap();
+        let token = issue_bootstrap_token(&db).unwrap();
+
+        for too_short in ["test-pw", "🟢🟢🟢🟢🟢🟢🟢"] {
+            let response =
+                browser_setup_with_password(&app, ORIGIN, &token, EMAIL, "generate", too_short)
+                    .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Use a password with at least 8 characters and at most 1024 bytes."
+            );
+        }
+        assert_eq!(session_status(&app, None).await, "setup_required");
+        assert!(!config.resolved_key_path().unwrap().exists());
+
+        let response =
+            browser_setup_with_password(&app, ORIGIN, &token, EMAIL, "generate", password).await;
+        assert!(response.status().is_success());
+        assert_eq!(
+            log_in(&app, EMAIL, password, ORIGIN).await.status(),
+            StatusCode::NO_CONTENT
+        );
     }
 }
 
@@ -356,7 +391,7 @@ async fn first_setup_login_and_session_enforcement() {
     );
 
     let owner_db = Database::open(&config.db_path).unwrap();
-    assert!(setup_administrator(&owner_db, EMAIL, "test-token").is_err());
+    assert!(setup_administrator(&owner_db, EMAIL, "test-pw").is_err());
     setup_administrator(&owner_db, "Admin@Example.com", PASSWORD).unwrap();
     assert!(setup_administrator(&owner_db, "other@example.com", PASSWORD).is_err());
     let persisted = rusqlite::Connection::open(&config.db_path).unwrap();
