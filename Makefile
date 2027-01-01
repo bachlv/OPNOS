@@ -7,10 +7,10 @@ web:
 	cd web && pnpm build
 
 release-server:
-	cargo zigbuild --release --target x86_64-unknown-linux-musl -p opnos-server
+	cargo zigbuild --locked --release --target x86_64-unknown-linux-musl -p opnos-server
 
 release-agent:
-	cargo zigbuild --release --target x86_64-unknown-freebsd -p opnos-agent
+	cargo zigbuild --locked --release --target x86_64-unknown-freebsd -p opnos-agent
 
 release:
 	./scripts/build-release.sh

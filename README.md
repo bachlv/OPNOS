@@ -127,6 +127,31 @@ For an upgrade, keep your current TrueNAS app or Compose service name, mounts, `
 
 For an existing OPNsense installation, you can keep the `opnsense_os_agent` service, its boot syshook, and its env file. Install the new binary alongside the previous one, set `sysrc opnsense_os_agent_bin=/usr/local/bin/opnos-agent`, and restart with `service opnsense_os_agent onerestart`. Retain your existing `AGENT_SERVER_PUBKEY` and any explicit `AGENT_KEY_PATH`. Without an override, the agent checks `/usr/local/etc/opnsense-agent.key` and `/usr/local/etc/opnsense-os-agent.key` before using the new default. If you switch to the new service scripts, stop the old service and remove its boot hook before starting the new one to avoid running two agents.
 
+### Rebuild and redeploy an existing installation
+
+Run [`scripts/redeploy.py`](scripts/redeploy.py) with Python 3.11 or newer and `websockets>=13` installed, plus the release build tools above. Create `${XDG_CONFIG_HOME:-$HOME/.config}/opnos/redeploy.json` outside the checkout and set its mode to `0600`. Substitute your own management URL, authorized TrueNAS API key, app name, SSH target, and service name.
+
+```json
+{
+  "truenas_url": "https://truenas.example.com",
+  "truenas_api_key": "replace-with-authorized-api-key",
+  "truenas_app": "opnos",
+  "agent_ssh": ["ssh", "root@router.example.com"],
+  "agent_service": "opnos_agent",
+  "agent_binary": "/usr/local/bin/opnos-agent"
+}
+```
+
+```sh
+python3 scripts/redeploy.py both
+python3 scripts/redeploy.py server
+python3 scripts/redeploy.py agent
+```
+
+`server` includes the web UI. Use `--config /path/to/private.json` for another profile or `--build-only` for a local build with no host access. Cargo and pnpm reuse the checkout's build and dependency caches. The existing app must be a TrueNAS SCALE custom app with a Python-capable image, one container, `/app/bin`, `/app/web`, and `/app/data` bind mounts, and explicit `DB_PATH`, `SERVER_KEY_PATH`, `WEB_DIR`, and `WEB_ORIGIN`. The management API needs access to app jobs and the container console. For agent deployment, SSH must accept the target using a known host key and an account authorized to manage the installed FreeBSD service. Both hosts must be available for the server-side HTTPS and adopted-agent telemetry checks even when deploying the agent alone.
+
+The command stages checksummed artifacts, tests the Linux build in isolation, and restarts only the selected services. Keep administrator setup and other configuration changes outside this maintenance window. On a failed check, it restores the previous executables and UI, then verifies HTTPS and returning telemetry. Each server release keeps a private SQLite and server key snapshot with its previous binary and index inside the reported rollback directory. Versioned assets stay in place so the prior index can still load them. The agent retains its previous binary in the reported rollback directory. A binary rollback leaves live SQLite data in place. If an incompatible schema change prevents recovery, the operator can use the private snapshot during a separate restore. Interrupted runs that lose management connectivity may leave the helper and backups available for recovery.
+
 ## Security & Privacy
 
 - **Administrator setup** uses a one-time token issued by `opnos-server admin bootstrap-token` against the same persistent `DB_PATH` the server uses. The owner command prints a fresh token valid for 30 minutes and replaces any previous token. Account creation consumes it and closes setup. Keep the token private until used. For terminal-only setup, use `opnos-server admin setup USERNAME_OR_EMAIL` with the serving `DB_PATH` and `SERVER_KEY_PATH`.
