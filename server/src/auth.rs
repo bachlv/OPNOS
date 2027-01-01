@@ -263,7 +263,7 @@ impl AdminSession {
 pub(crate) fn routes(auth: Arc<WebAuth>) -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/auth/session", get(session_status))
-        .route("/api/auth/setup", post(browser_setup))
+        .route("/api/auth/setup", get(setup_status).post(browser_setup))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .layer(DefaultBodyLimit::max(8 * 1024))
@@ -348,6 +348,20 @@ struct SetupRequest {
 struct PublicIdentity {
     server_pubkey: String,
     server_fingerprint: String,
+}
+
+async fn setup_status(State(auth): State<Arc<WebAuth>>) -> Result<Json<SetupStatus>, Response> {
+    if auth.db.administrator_exists().map_err(auth_unavailable)? {
+        return Err(setup_complete());
+    }
+    Ok(Json(SetupStatus {
+        has_server_key: auth.app.server_keypair().is_some(),
+    }))
+}
+
+#[derive(Serialize)]
+struct SetupStatus {
+    has_server_key: bool,
 }
 
 async fn browser_setup(

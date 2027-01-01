@@ -69,7 +69,7 @@ DB_PATH=./dev.db cargo run -p opnsense-server -- admin bootstrap-token
 cd web && pnpm install && pnpm dev
 ```
 
-Open `http://localhost:5173`, enter the token, choose a username or email and a password, and select **Generate on server if needed**. Setup displays the Base64 Noise public key. Start the mock agent in a terminal at the repository root, then sign in and select **Adopt** in the console.
+Open `http://localhost:5173`, enter the token, and choose a username or email and a password. The wizard shows **Generate new key** on a fresh install and displays the server public key after setup. Start the mock agent in a terminal at the repository root, then sign in and select **Adopt** in the console.
 
 ```sh
 AGENT_SERVER_PUBKEY="<public_key_from_setup>" make dev-agent
@@ -106,9 +106,9 @@ Release artifacts are written to:
    docker compose -f deploy/truenas/compose.yaml exec opnsense-os \
      /app/opnsense-server admin bootstrap-token
    ```
-3. Open the configured web origin. Enter the token, choose the administrator login and password, and select how to initialize the Noise identity.
-   - **Generate on server if needed** creates a persistent X25519 key at `SERVER_KEY_PATH` (normally `/data/server.key`) with mode `0600` when a key is absent. An existing key is reused.
-   - **Use the key provisioned on the server** loads an existing Base64-encoded X25519 private key at that path. Put the private key in place from the server terminal before submitting setup. Keep it on the server and share only the public pin.
+3. Open the configured web origin. Enter the token and choose the administrator login and password. The wizard checks for a server key and shows what setup will do.
+   - **Generate new key** creates a persistent X25519 key at `SERVER_KEY_PATH` (normally `/data/server.key`) with mode `0600`.
+   - **Use existing key** reuses the Base64-encoded X25519 private key already at that path. Keep the private key on the server and share only the public key.
 4. Copy the displayed Base64 public key into each agent's `AGENT_SERVER_PUBKEY` setting. The Overview sidebar and the authenticated `GET /api/transport` also show the public key and fingerprint after setup. Existing installations continue to use their configured identity and agent adoptions.
 
 ### 4. Deploy the Agent (OPNsense / FreeBSD)

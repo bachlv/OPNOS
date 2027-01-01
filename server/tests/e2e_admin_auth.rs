@@ -39,6 +39,8 @@ async fn browser_bootstrap_is_single_use_across_server_instances() {
     let path = config.resolved_key_path().unwrap();
     let first = build_router(create_state(&config).unwrap(), &config).unwrap();
     assert!(!path.exists());
+    assert_setup_key_status(&first, false).await;
+    assert!(!path.exists());
 
     let owner = Database::open(&config.db_path).unwrap();
     let expired = issue_bootstrap_token(&owner).unwrap();
@@ -101,6 +103,11 @@ async fn browser_bootstrap_is_single_use_across_server_instances() {
     );
 
     let restarted = build_router(create_state(&config).unwrap(), &config).unwrap();
+    let setup_status = Request::get("/api/auth/setup").body(Body::empty()).unwrap();
+    assert_eq!(
+        request_status(&restarted, setup_status).await,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         browser_setup(&restarted, ORIGIN, &token, "replacement", "generate")
             .await
@@ -137,6 +144,7 @@ async fn browser_bootstrap_reuses_an_adopted_installations_identity() {
         .unwrap();
     let token = issue_bootstrap_token(&state.db).unwrap();
     let app = build_router(state, &config).unwrap();
+    assert_setup_key_status(&app, true).await;
     let response = browser_setup(&app, ORIGIN, &token, EMAIL, "reuse").await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let identity: serde_json::Value =
@@ -148,6 +156,19 @@ async fn browser_bootstrap_reuses_an_adopted_installations_identity() {
     let app = build_router(restarted, &config).unwrap();
     assert!(!admin_cookie(&app).await.is_empty());
     std::fs::remove_dir_all(base).unwrap();
+}
+
+async fn assert_setup_key_status(app: &Router, has_server_key: bool) {
+    let request = Request::get("/api/auth/setup").body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "has_server_key": has_server_key })
+    );
 }
 
 async fn request_status(app: &Router, request: Request<Body>) -> StatusCode {

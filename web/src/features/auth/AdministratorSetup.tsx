@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Field } from "@base-ui/react/field";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,16 +10,57 @@ interface PublicIdentity {
   server_fingerprint: string;
 }
 
+type KeyAction = "generate" | "reuse";
+
+async function getKeyAction(signal: AbortSignal): Promise<KeyAction | "complete"> {
+  const response = await fetch("/api/auth/setup", { cache: "no-store", signal });
+  if (response.status === 409) return "complete";
+
+  // Older collectors can serve a key status file supplied with the frontend release.
+  const status = response.status === 404 || response.status === 405
+    ? await fetch("/setup-server-key.json", { cache: "no-store", signal })
+    : response;
+  if (!status.ok) throw new Error("Server key status is unavailable.");
+  const result = await status.json();
+  if (typeof result?.has_server_key !== "boolean") throw new Error("Invalid server key status.");
+  return result.has_server_key ? "reuse" : "generate";
+}
+
+function TechnicalDetails({ children }: { children: ReactNode }) {
+  return (
+    <details className="text-muted-foreground">
+      <summary className="cursor-pointer font-medium">Technical details</summary>
+      <div className="mt-2 flex flex-col gap-2">{children}</div>
+    </details>
+  );
+}
+
 export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<void> }) {
   const [identity, setIdentity] = useState<PublicIdentity | null>(null);
   const [alreadyConfigured, setAlreadyConfigured] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [keyAction, setKeyAction] = useState<KeyAction | null>(null);
+  const [keyStatusError, setKeyStatusError] = useState(false);
+  const [keyStatusAttempt, setKeyStatusAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getKeyAction(controller.signal).then(action => {
+      if (controller.signal.aborted) return;
+      if (action === "complete") setAlreadyConfigured(true);
+      else setKeyAction(action);
+    }).catch(() => {
+      if (!controller.signal.aborted) setKeyStatusError(true);
+    });
+    return () => controller.abort();
+  }, [keyStatusAttempt]);
 
   async function setup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!keyAction) return;
     const form = event.currentTarget;
-    const { token, login, password, confirmation, identity } = Object.fromEntries(new FormData(form));
+    const { token, login, password, confirmation } = Object.fromEntries(new FormData(form));
     if (password !== confirmation) {
       setError("Passwords do not match.");
       return;
@@ -31,7 +72,7 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
       const response = await fetch("/api/auth/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, login, password, identity }),
+        body: JSON.stringify({ token, login, password, identity: keyAction }),
       });
       if (response.status === 409) {
         form.reset();
@@ -40,7 +81,12 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
       }
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        setError(result?.error ?? "Could not complete setup. Try again.");
+        const message = result?.error;
+        setError(
+          message === "Provision the server Noise key first, or select Generate on server."
+            ? "The existing server key is unavailable. Check that it’s in place, then try again."
+            : message ?? "Could not complete setup. Try again.",
+        );
         return;
       }
       const publicIdentity: PublicIdentity = await response.json();
@@ -73,7 +119,7 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
         </CardHeader>
         {identity && (
           <CardContent className="flex flex-col gap-3">
-            <p>Use this public key as <code>AGENT_SERVER_PUBKEY</code> on each agent.</p>
+            <p>Copy this public key to each agent’s server key setting.</p>
             <Label htmlFor="server-public-key">Server public key</Label>
             <Input
               id="server-public-key"
@@ -82,7 +128,10 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
               onFocus={(event) => event.currentTarget.select()}
               readOnly
             />
-            <p>Fingerprint <code>{identity.server_fingerprint}</code></p>
+            <TechnicalDetails>
+              <p>Agents use this public key to verify the server over Noise. Set it as <code>AGENT_SERVER_PUBKEY</code>.</p>
+              <p>Fingerprint <code>{identity.server_fingerprint}</code></p>
+            </TechnicalDetails>
           </CardContent>
         )}
         {error && <CardContent><p role="alert" className="text-destructive">{error}</p></CardContent>}
@@ -121,16 +170,32 @@ export function AdministratorSetup({ onContinue }: { onContinue: () => Promise<v
               <Label htmlFor="setup-confirmation">Confirm password</Label>
               <Input id="setup-confirmation" name="confirmation" type="password" autoComplete="new-password" required minLength={15} maxLength={1024} />
             </Field.Root>
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-2 font-medium">Server Noise identity</legend>
-              <Label><input type="radio" name="identity" value="generate" defaultChecked />Generate on server if needed</Label>
-              <Label><input type="radio" name="identity" value="reuse" />Use the key provisioned on the server</Label>
-            </fieldset>
           </fieldset>
+          <section aria-labelledby="setup-server-key" className="flex flex-col gap-2">
+            <h2 id="setup-server-key" className="font-medium">Server key</h2>
+            {keyAction ? (
+              <p>{keyAction === "reuse" ? "Use existing key" : "Generate new key"}</p>
+            ) : keyStatusError ? (
+              <>
+                <p role="alert" className="text-destructive">Could not check the server key.</p>
+                <Button type="button" variant="outline" className="self-start" onClick={() => {
+                  setKeyStatusError(false);
+                  setKeyStatusAttempt(attempt => attempt + 1);
+                }}>
+                  Retry
+                </Button>
+              </>
+            ) : (
+              <p role="status">Checking for a server key…</p>
+            )}
+          </section>
+          <TechnicalDetails>
+            <p>OPNOS agents use the Noise protocol to connect securely. The server stores the private key at <code>SERVER_KEY_PATH</code> and shares the public key for agent setup.</p>
+          </TechnicalDetails>
           {error && <p role="alert" className="text-destructive">{error}</p>}
         </CardContent>
         <CardFooter>
-          <Button type="submit" disabled={pending} className="w-full">{pending ? "Creating administrator…" : "Complete setup"}</Button>
+          <Button type="submit" disabled={pending || !keyAction} className="w-full">{pending ? "Creating administrator…" : "Complete setup"}</Button>
         </CardFooter>
       </Card>
     </form>
